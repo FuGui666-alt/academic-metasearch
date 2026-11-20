@@ -63,8 +63,9 @@ async def metasearch(
 ) -> dict:
     """多源并发检索学术文献/数据集并去重归并。
 
-    一次查询并发打 10 个公开学术 API（OpenAlex/Crossref/arXiv/DOAJ/
-    DataCite/EuropePMC/OpenAIRE/SemanticScholar/Zenodo/OpenReview），
+    一次查询并发打 14 个公开学术 API（OpenAlex/Crossref/arXiv/DOAJ/
+    DataCite/EuropePMC/OpenAIRE/SemanticScholar/Zenodo/OpenReview/
+    HAL/OSTI/NASA NTRS/INSPIRE HEP），
     DOI 优先 → 归一标题+作者+年份 → 模糊兜底 三级去重，多源共现加成排序。
     oa=true 时用 Unpaywall 标注开放获取与免费 PDF 链接（更慢）。
 
@@ -127,6 +128,42 @@ async def metasearch(
             for m in outcome.results
         ],
     }
+
+
+@mcp.tool()
+async def import_bibliography(text: str, format: str = "auto") -> dict:
+    """导入并保守去重本地题录，不联网、不读取文件路径、不保存内容。
+
+    text: BibTeX/RIS/知网 EndNote 或 RefWorks 文本，UTF-8 最多 1 MiB、500 条。
+    format: auto/bibtex/ris/endnote/refworks；损坏条目在 warnings 中说明。
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    from app.bibliography import BibliographyError
+    from app.bibliography import import_bibliography as parse
+
+    try:
+        return await run_in_threadpool(parse, text, format)
+    except BibliographyError as exc:
+        return {"error": str(exc)}
+
+
+@mcp.tool()
+async def export_bibliography(records: list[dict], format: str = "bibtex") -> dict:
+    """将题录数组导出为引用文本，不联网或服务端保存文件。
+
+    records: import_bibliography 或 metasearch 的 results，最多 500 条。
+    format: bibtex/ris/csl-json；返回 content 与 warnings，不虚构缺失卷期页。
+    """
+    from starlette.concurrency import run_in_threadpool
+
+    from app.bibliography import BibliographyError
+    from app.bibliography import export_bibliography as serialize
+
+    try:
+        return await run_in_threadpool(serialize, records, format)
+    except BibliographyError as exc:
+        return {"error": str(exc)}
 
 
 @mcp.tool()

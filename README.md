@@ -18,6 +18,12 @@
 | Semantic Scholar | 摘要/引用网络 | 建议 | ⚠️ 无 key 时限流 429 |
 | Zenodo | 通用数据仓储 | 否 | ❌ 本机网络不可达 |
 | OpenReview | ML/CS 会议论文（ICLR/NeurIPS 等） | 否 | ✅ 可用（只取带标题的，见下） |
+| HAL | 法国开放仓储、论文、学位论文 | 否 | 新增，验证结果见下 |
+| OSTI | 能源、材料、核科学、技术报告 | 否 | 新增，验证结果见下 |
+| NASA NTRS | 航空航天工程与技术报告 | 否 | 新增，验证结果见下 |
+| INSPIRE HEP | 高能物理文献 | 否 | 新增，验证结果见下 |
+
+表中原有源的状态是历史记录，不保证当前网络可用；新源的当次联调结论见文末。每源返回条数及 `total` 都只代表本次结果，不能当作全库覆盖。技术报告/预印本仍显示在论文类别，具体源类型保存在 `extra`，不是专利。
 
 功能：
 - **流式返回（SSE）**：哪个源先回来就先展示，首个结果通常 1~2s 内出现
@@ -29,6 +35,8 @@
 - 类型过滤（论文/数据集）、开放获取过滤、按年份排序
 - 数据源可逐个开关
 - 每条结果生成「知网检索 / 学校入口 / DOI」跳转链接（只生成外链，不抓取）
+- **本地题录导入与保守去重**：BibTeX、RIS、知网常见 EndNote（% 标签）/ RefWorks 格式
+- **引用导出**：BibTeX、RIS、CSL-JSON；缺失字段不编造，可导出当前筛选结果
 
 ### 开放获取标注（Unpaywall）
 
@@ -45,12 +53,10 @@ $env:UNPAYWALL_EMAIL="your@email.com"
 ```
 未配置时用占位邮箱，请求仍可工作但可能被限流。
 
-### 关于知网与知乎（明确不接入）
+### 知网与知乎的边界
 
-- **知网（CNKI）**：无公开检索 API，订阅内容受版权保护，本项目**不爬取**。只做跳转：
-  点「知网检索」在你自己浏览器（校园网内）完成正式检索与下载。
-- **知乎**：是问答社区，不是学术文献源，无公开 API，接入会污染学术检索的相关度排序。
-  如确需，应做成独立的「扩展阅读」模块而非常规结果。
+- **知网（CNKI）**：本项目没有获得或接入通用知网检索授权接口，不爬取网页、绕过登录或下载付费全文。支持检索跳转，以及用户自行取得、按其权限允许使用的 EndNote / RefWorks / BibTeX / RIS 题录导入。学校订阅权限不自动授予批量采集或再分发权。
+- **知乎**：已有官方数据开放平台，但属于社区内容，不是同行评审论文库。本轮未接入；若后续增加，将单独展示为扩展阅读，需要申请凭据并确认服务条款和额度。
 
 ### OpenReview 的已知限制
 
@@ -120,6 +126,34 @@ class YourConnector(BaseConnector):
 | `GET /api/oa/{doi}` | 查单个 DOI 的开放获取情况 |
 | `GET /api/sources` | 列出所有数据源 |
 | `GET /api/health` | 健康检查 |
+| `POST /api/bibliography/import` | JSON `{text, format?}`，导入题录并保守去重 |
+| `POST /api/bibliography/export` | JSON `{records, format?}`，生成引用文本 |
+
+### 题录导入与引用导出
+
+网页展开「导入本地题录 / 导出引用」，选择文件或粘贴文本，点击「导入并去重」。文件支持 UTF-8（含 BOM）和浏览器解码的 GB18030。导入成功会替换当前结果，不追加至正在运行的检索。
+
+- 输入格式：`auto` / `bibtex` / `ris` / `endnote` / `refworks`。知网须选对应的标准题录导出，不支持 CAJ、PDF、HTML 或任意 GB/T 7714 纯文本。
+- 单次最多 **500 条输入、1 MiB UTF-8 文本**；超限需分批，不静默截断。JSON 请求体总上限 8 MiB。导出同样最多 500 条。
+- 导入结果：`format,input_count,total,duplicates,warnings,results`。警告说明损坏/缺字段；无法识别或全无效输入返回错误。
+- 保守去重：同 DOI 合并；无 DOI 时仅完整题名、作者与年份一致才合并；不同 DOI 不合并。卷、期、页码等引用字段保存在 `extra.bibliography`，缺失的不联网补写。同 DOI 的非空题名、作者、年份等冲突保存在 `extra.bibliography.conflicts` 并告警；导出采用主值并提示冲突。
+- INSPIRE 已提供的卷、期、页保留用于引用；文章号保存为 note，不假装是页码。多个出版条目保留在源元数据中，主引用不混用不同条目的卷期页。RIS 单个 AU 标签中的机构名分号保持原样；知网 EndNote/RefWorks 仍支持分号作者分隔。
+- 导出格式：`bibtex` / `ris` / `csl-json`。返回 `format,content,media_type,extension,warnings`；网页下载当前筛选的结果。不是 GB/T 7714 排版引擎，CSL-JSON 可交给 Zotero 等引用管理工具按目标样式排版。
+- **隐私**：文件内容上传到你当前访问的后端。本地启动时留在本机；远程部署则会上传到该服务器。导入/导出不调用学术 API、Unpaywall 或读取任意服务器路径，不主动写入历史/文件。服务器或宿主的外部日志政策仍由部署者负责。
+- 导入链接不代表免费全文，OA 始终先标未知；只有检索/明确执行 OA 增强才会查询上游服务。
+- MCP 新工具要重启 MCP 子进程并刷新客户端工具清单；现有搜索、引文和 OA 工具签名不变。新源变量占位未实现，不能仅设置未支持的密钥变量就自动开启来源。
+
+Python 示例（在项目根目录运行）：
+```python
+from pathlib import Path
+from app.bibliography import import_bibliography, export_bibliography
+
+# 文件读取由调用者明确执行；核心函数只处理内容。
+result = import_bibliography(Path("references.ris").read_text(encoding="utf-8"))
+print(result["total"], result["warnings"])
+output = export_bibliography(result["results"], "bibtex")
+Path("references.bib").write_text(output["content"], encoding="utf-8")
+```
 
 ### SSE 事件协议
 
@@ -165,6 +199,8 @@ curl "http://127.0.0.1:8000/api/citations?id=10.2136/vzj2016.10.0105&limit=25"
 | `citations(id, limit)` | 引文网络（谁引用了它 / 它引用了谁） |
 | `oa_lookup(doi)` | 单 DOI 开放获取查询 |
 | `list_sources()` | 数据源清单 |
+| `import_bibliography(text, format)` | 内容导入（不是文件路径），默认自动识别，不联网 |
+| `export_bibliography(records, format)` | 引用导出，默认 BibTeX，不保存文件 |
 
 DSH 中注册：MCP 连接器 → stdio → command `python`，
 args 填 `mcp_server.py` 绝对路径，cwd 填项目目录。
@@ -173,6 +209,11 @@ MCP 不读取 `.env.bat`，请在宿主环境中设置 `METADATA_EMAIL`（真实
 默认邮箱 `noreply@example.com` 仅为占位符，不保证上游 API 接受，尤其使用 Unpaywall 前应配置真实邮箱。
 浏览器版（启动.bat/exe）与 MCP 版可同时使用，互不影响。
 协议层自测：`python tools/mcp_e2e.py`。
+
+端口默认 8000。若被其他软件占用（如本机 RDE/Rte.exe 占用 8000），在
+`.env.bat`（已由 .gitignore 排除）加一行 `set METASEARCH_PORT=8001` 即可，
+启动脚本与停止脚本都会跟随该端口；也可用环境变量 `METASEARCH_PORT`、
+`METASEARCH_HOST` 直接覆盖。
 
 ## 工具脚本
 
@@ -192,16 +233,42 @@ python tools/probe_oai.py https://某图书馆域名 --deep
 
 ## 后续可做
 
-- [ ] 接 Unpaywall，标注「哪些论文有合法免费全文」
+- [x] 已接 Unpaywall，标注「哪些论文有合法免费全文」（启用前配置真实联系邮箱）
 - [ ] Redis 缓存最近查询
 - [ ] 检索历史与收藏（需加数据库 + 用户态）
 - [ ] 本地建索引模式（定时同步，替代实时联邦查询）
 - [ ] 学校馆藏对接（需先获得图书馆授权，见 README 下方说明）
+
+## 本轮验证（2026-11-19）
+
+通过生产 Aggregator，每源 1 条、检索词 `gravity`、不执行 OA 增强：
+
+| 新源 | 当次事实 |
+|---|---|
+| HAL | 返回 1 条，ID `hal-02412702`，年份 2019 |
+| OSTI | 返回 1 条，ID `2478743`，年份 2024 |
+| INSPIRE | 返回 1 条，ID `2917734`，年份 2018；修复后再检同一样本，卷63/期24/页2484–2498保留至引用字段 |
+| NASA NTRS | 官方 `POST /api/citations/search` 返回 HTTP 403，记录源失败，不影响其余三个；映射及故障隔离由离线固定夹具验证 |
+
+官方依据：[HAL](https://api.archives-ouvertes.fr/docs/search)、[OSTI](https://www.osti.gov/api/v1/docs)、[INSPIRE](https://github.com/inspirehep/rest-api-doc)、[NASA 官方 OpenAPI 文档](https://sti.nasa.gov/docs/20221122_OpenAPI_Documentation.pdf)。NASA 文档声明 500 次/15 分钟，每次最多 100 条；实现每源每次仅请求一页，不全库抓取。
+
+浏览器已验证页面加载和14源展示；当前 BrowserSkill CLI 不支持其工具注入的 `--policy` 参数，因此未宣称图形交互验收完成。导入/导出由实际 HTTP、stdio MCP 集成测试，以及执行前端真实事件处理器的 DOM 测试替身验证；DOM 测试不是完整浏览器测试。
+
+离线测试已通过：Python **394 项**（保留原122项回归）、前端真实事件处理器 **4 项**。独立需求复核覆盖118项核心及HTTP/MCP测试，CNKI小写 `vo` 与OP-only范围页码也已纳入回归。代码质量审查的4项问题已修复并独立复核通过（11项定向测试、35项相关回归）；最后全库复跑394项通过（8.27s）。新增核心、连接器及其测试完整Ruff通过；旧文件仅检查受本轮影响的导入/语法规则，未声称原项目全规则无历史告警。
+
+测试命令：
+```bash
+python -B -c "import os; os.environ['PYTEST_DISABLE_PLUGIN_AUTOLOAD']='1'; os.environ['PYTHONDONTWRITEBYTECODE']='1'; import pytest; raise SystemExit(pytest.main(['tests','-q','-p','no:cacheprovider']))"
+node --check web/app.js
+node --test tests/test_web_bibliography.js
+```
+
+本轮未重打包旧 exe，未发布或推送；使用源码版启动并安装更新后的依赖。要在 MCP 中使用新增工具需重启服务和刷新客户端工具列表。
 
 ## 合规边界
 
 1. 仅索引公开元数据与摘要，不做订阅全文的本地分发。
 2. 遵循各 API 限流礼仪（User-Agent 带联系方式、合理并发）。
 3. 不要用爬虫替代官方 API（反爬、条款、稳定性三重问题）。
-4. 学校已订购数据库（知网/IEEE 等）无公开 API，本软件只做跳转，不做抓取。
+4. 学校订阅不自动授予程序化检索/下载权。本软件未接入知网/IEEE 授权接口，不抓取订阅网页；仅支持跳转和用户合法取得的题录导入。
 5. 若将来接入学校馆藏系统，**先与图书馆书面确认**。

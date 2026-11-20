@@ -195,6 +195,20 @@ main { max-width: 980px; margin: 0 auto; padding: 0 20px 80px; }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Local bibliography operations do not persist content or query remote sources. */
+.bibliography-panel { border: 1px solid var(--border); border-radius: var(--radius); background: var(--panel); padding: 14px 18px; margin: 18px 0; }
+.bibliography-panel summary { cursor: pointer; font-weight: 600; color: var(--accent-2); }
+.bibliography-note { font-size: 13px; color: var(--muted); }
+.bibliography-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+.bibliography-controls label { display: flex; align-items: center; gap: 6px; }
+.bibliography-panel select, .bibliography-panel textarea { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px; }
+.bibliography-panel textarea { display: block; width: 100%; resize: vertical; font-family: ui-monospace, Consolas, monospace; }
+.bibliography-panel button { background: var(--accent); color: white; border: 0; border-radius: 6px; padding: 8px 12px; cursor: pointer; }
+.bibliography-panel button:disabled { opacity: .45; cursor: not-allowed; }
+.bibliography-panel :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.bibliography-warnings { color: var(--warn); font-size: 13px; max-height: 180px; overflow: auto; }
+#bibliographyStatus { overflow-wrap: anywhere; font-size: 13px; }
+
 footer {
   text-align: center;
   color: #5d6577;

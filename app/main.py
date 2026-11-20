@@ -16,6 +16,7 @@ from fastapi.responses import (
 )
 
 from .aggregator import Aggregator
+from .bibliography_api import router as bibliography_router
 from .connectors import REGISTRY
 
 if getattr(sys, "frozen", False):
@@ -38,6 +39,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="学术元搜索", version="0.1.0", lifespan=lifespan)
+app.include_router(bibliography_router)
 aggregator = Aggregator(timeout=15.0)
 
 @app.get("/", response_class=HTMLResponse)

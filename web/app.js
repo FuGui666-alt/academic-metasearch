@@ -18,6 +18,133 @@
   let allResults = [];
   let disabledSources = new Set();
   let loading = false;
+  let bibliographyBusy = false;
+  const bibliographyFile = $("bibliographyFile");
+  const bibliographyText = $("bibliographyText");
+  const bibliographyStatus = $("bibliographyStatus");
+  const bibliographyWarnings = $("bibliographyWarnings");
+  const bibliographyImport = $("bibliographyImport");
+  const bibliographyExport = $("bibliographyExport");
+  const MAX_BIBLIOGRAPHY_BYTES = 1024 * 1024;
+
+  function updateBibliographyControls() {
+    bibliographyFile.disabled = loading || bibliographyBusy;
+    bibliographyText.disabled = loading || bibliographyBusy;
+    bibliographyImport.disabled = loading || bibliographyBusy;
+    bibliographyExport.disabled = loading || bibliographyBusy || !filtered().length;
+    submitBtn.disabled = loading || bibliographyBusy;
+  }
+
+  function showBibliographyWarnings(warnings) {
+    bibliographyWarnings.replaceChildren();
+    (warnings || []).forEach((warning) => {
+      const li = document.createElement("li");
+      li.textContent = String(warning);
+      bibliographyWarnings.appendChild(li);
+    });
+  }
+
+  async function bibliographyRequest(path, payload) {
+    const response = await fetch(`/api/bibliography/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${response.status}`);
+    return data;
+  }
+
+  bibliographyFile.addEventListener("change", async () => {
+    if (loading || bibliographyBusy) return;
+    const file = bibliographyFile.files[0];
+    if (!file) return;
+    bibliographyBusy = true;
+    updateBibliographyControls();
+    showBibliographyWarnings([]);
+    try {
+      if (file.size > MAX_BIBLIOGRAPHY_BYTES) throw new Error("文件超过 1 MiB，请分批导入。");
+      const bytes = await file.arrayBuffer();
+      let text;
+      let encoding = "UTF-8";
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch (_) {
+        text = new TextDecoder("gb18030", { fatal: true }).decode(bytes);
+        encoding = "GB18030";
+      }
+      if (new TextEncoder().encode(text).length > MAX_BIBLIOGRAPHY_BYTES) {
+        throw new Error("解码后 UTF-8 文本超过 1 MiB，请分批导入。");
+      }
+      bibliographyText.value = text;
+      bibliographyStatus.textContent = `已读取 ${file.name}（${encoding}），点击“导入并去重”。`;
+    } catch (e) {
+      bibliographyText.value = "";
+      bibliographyStatus.textContent = `文件读取失败：${e.message}`;
+    } finally {
+      bibliographyBusy = false;
+      updateBibliographyControls();
+    }
+  });
+
+  bibliographyImport.addEventListener("click", async () => {
+    if (loading || bibliographyBusy) return;
+    bibliographyBusy = true;
+    updateBibliographyControls();
+    showBibliographyWarnings([]);
+    bibliographyStatus.textContent = "正在解析题录…";
+    try {
+      const text = bibliographyText.value;
+      if (new TextEncoder().encode(text).length > MAX_BIBLIOGRAPHY_BYTES) throw new Error("文本超过 1 MiB，请分批导入。");
+      const data = await bibliographyRequest("import", { text, format: $("bibliographyFormat").value });
+      allResults = data.results || [];
+      liveSources = [];
+      typeFilter.value = "";
+      oaFilter.checked = false;
+      sortBy.value = "score";
+      hero.classList.add("shrink");
+      toolbar.hidden = false;
+      emptyEl.textContent = "";
+      statusEl.textContent = `本地题录 · ${data.total} 条去重结果`;
+      bibliographyStatus.textContent = `${data.format}：读取 ${data.input_count} 条，合并 ${data.duplicates} 条重复题录，得到 ${data.total} 条。未查询第三方。`;
+      showBibliographyWarnings(data.warnings);
+      renderResults();
+    } catch (e) {
+      bibliographyStatus.textContent = `导入失败：${e.message}`;
+    } finally {
+      bibliographyBusy = false;
+      updateBibliographyControls();
+    }
+  });
+
+  bibliographyExport.addEventListener("click", async () => {
+    if (loading || bibliographyBusy) return;
+    const records = filtered();
+    if (!records.length) return;
+    bibliographyBusy = true;
+    updateBibliographyControls();
+    bibliographyStatus.textContent = "正在生成引用文件…";
+    showBibliographyWarnings([]);
+    try {
+      const data = await bibliographyRequest("export", { records, format: $("bibliographyExportFormat").value });
+      const formats = { bibtex: ["bib", "application/x-bibtex"], ris: ["ris", "application/x-research-info-systems"], "csl-json": ["json", "application/json"] };
+      const spec = formats[data.format];
+      if (!spec || typeof data.content !== "string") throw new Error("服务器返回的导出格式无效");
+      const url = URL.createObjectURL(new Blob([data.content], { type: `${spec[1]};charset=utf-8` }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `academic-metasearch.${spec[0]}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      bibliographyStatus.textContent = `已导出当前筛选的 ${records.length} 条题录（${data.format}）。`;
+      showBibliographyWarnings(data.warnings);
+    } catch (e) {
+      bibliographyStatus.textContent = `导出失败：${e.message}`;
+    } finally {
+      bibliographyBusy = false;
+      updateBibliographyControls();
+    }
+  });
 
   /* ---------- 数据源开关 ---------- */
   async function loadSources() {
@@ -53,12 +180,12 @@
   let liveSources = [];
 
   async function doSearch(query) {
-    if (loading) return;
+    if (loading || bibliographyBusy) return;
     const q = (query || qInput.value).trim();
     if (!q) return;
 
     loading = true;
-    submitBtn.disabled = true;
+    updateBibliographyControls();
     hero.classList.add("shrink");
     emptyEl.innerHTML = "";
     resultsEl.innerHTML = "";
@@ -108,7 +235,7 @@
       emptyEl.textContent = "请求出错，请检查网络或确认后端服务是否在运行。";
     } finally {
       loading = false;
-      submitBtn.disabled = false;
+      updateBibliographyControls();
       if (!finished && !allResults.length) {
         emptyEl.textContent = "没有找到结果，换个关键词试试。";
       }
@@ -195,6 +322,7 @@
 
   function renderResults() {
     const list = filtered();
+    updateBibliographyControls();
     resultsEl.innerHTML = "";
     if (!list.length && allResults.length) {
       emptyEl.textContent = "当前筛选条件下没有结果，试试放宽筛选。";

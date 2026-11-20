@@ -19,13 +19,38 @@
 <main>
   <section class="hero" id="hero">
     <h1>一次检索，聚合多个学术数据源</h1>
-    <p class="sub">并发查询 OpenAlex · Crossref · DataCite · arXiv · Europe PMC，去重归并后统一返回</p>
+    <p class="sub">并发查询公开学术 API · 新增 HAL / OSTI / NASA NTRS / INSPIRE · 支持本地题录导入</p>
   </section>
 
   <form class="searchbox" id="searchForm">
     <input id="q" name="q" type="search" placeholder="输入关键词，例如：土壤水分 遥感 / data paper / 数据集" autocomplete="off" autofocus>
     <button type="submit" id="submitBtn">检索</button>
   </form>
+
+  <details class="bibliography-panel" id="bibliographyPanel">
+    <summary>导入本地题录 / 导出引用</summary>
+    <p class="bibliography-note">支持 BibTeX、RIS、知网 EndNote / RefWorks 导出。每次最多 500 条、UTF-8 文本 1 MiB。内容只发往当前后端，不查询第三方、不保存文件；远程部署时内容会上传到该服务器。</p>
+    <div class="bibliography-controls">
+      <label>文件 <input type="file" id="bibliographyFile" accept=".bib,.ris,.enw,.txt"></label>
+      <label>格式 <select id="bibliographyFormat">
+        <option value="auto">自动识别</option><option value="bibtex">BibTeX</option>
+        <option value="ris">RIS</option><option value="endnote">EndNote（% 标签）</option>
+        <option value="refworks">RefWorks（RT / A1 / T1）</option>
+      </select></label>
+    </div>
+    <label for="bibliographyText">或粘贴题录文本</label>
+    <textarea id="bibliographyText" rows="6" placeholder="@article{...} 或 TY  - JOUR ... ER  -"></textarea>
+    <div class="bibliography-controls">
+      <button type="button" id="bibliographyImport">导入并去重</button>
+      <label>引用导出 <select id="bibliographyExportFormat">
+        <option value="bibtex">BibTeX</option><option value="ris">RIS</option>
+        <option value="csl-json">CSL-JSON</option>
+      </select></label>
+      <button type="button" id="bibliographyExport" disabled>导出当前筛选结果</button>
+    </div>
+    <p id="bibliographyStatus" role="status" aria-live="polite"></p>
+    <ul id="bibliographyWarnings" class="bibliography-warnings"></ul>
+  </details>
 
   <div class="toolbar" id="toolbar" hidden>
     <div class="status" id="status"></div>

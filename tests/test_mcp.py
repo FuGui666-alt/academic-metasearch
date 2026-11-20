@@ -15,11 +15,23 @@ def test_mcp_stdio_lifecycle_and_tool_list():
                 await session.initialize()
                 tools = await session.list_tools()
                 assert {t.name for t in tools.tools} == {
-                    "metasearch", "citations", "oa_lookup", "list_sources"
+                    "metasearch", "citations", "oa_lookup", "list_sources",
+                    "import_bibliography", "export_bibliography"
                 }
                 response = await session.call_tool(
                     "oa_lookup", {"doi": "https://example.com/not-a-doi"}
                 )
                 payload = json.loads(response.content[0].text)
                 assert "格式不正确" in payload["error"]
+                imported = await session.call_tool("import_bibliography", {
+                    "text": "TY  - JOUR\nTI  - 中文题录\nAU  - 张三\nPY  - 2024\nER  -\n",
+                    "format": "ris",
+                })
+                records = json.loads(imported.content[0].text)
+                assert records["total"] == 1
+                exported = await session.call_tool("export_bibliography", {
+                    "records": records["results"], "format": "csl-json",
+                })
+                result = json.loads(exported.content[0].text)
+                assert json.loads(result["content"])[0]["title"] == "中文题录"
     asyncio.run(run())

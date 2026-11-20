@@ -23,7 +23,10 @@ async def main():
 
             tools = await session.list_tools()
             names = sorted(t.name for t in tools.tools)
-            assert set(names) >= {"metasearch", "citations", "oa_lookup", "list_sources"}, names
+            assert set(names) >= {
+                "metasearch", "citations", "oa_lookup", "list_sources",
+                "import_bibliography", "export_bibliography",
+            }, names
             print(f"list_tools PASS: {names}")
 
             res = await session.call_tool("metasearch", {"q": "soil moisture sensor", "limit": 3})
@@ -39,8 +42,9 @@ async def main():
 
             res = await session.call_tool("list_sources", {})
             d = json.loads(res.content[0].text)
-            assert len(d["sources"]) == 10
-            print("list_sources 调用 PASS: 10 源")
+            assert len(d["sources"]) == 14
+            assert {"hal", "osti", "ntrs", "inspire"} <= {s["name"] for s in d["sources"]}
+            print("list_sources 调用 PASS: 14 源")
 
     print("\nMCP 协议层端到端全 PASS")
 
