@@ -148,8 +148,11 @@ class OaEnricher:
 
         client = get_shared_client()
         try:
-            r = await client.get(
-                f"{API}/{_doi_path(doi)}", params={"email": _email()}
+            r = await asyncio.wait_for(
+                client.get(
+                    f"{API}/{_doi_path(doi)}", params={"email": _email()}
+                ),
+                timeout=self.per_request_timeout,
             )
             if r.status_code != 200:
                 logger.debug("Unpaywall lookup %s: HTTP %d", doi, r.status_code)
@@ -159,7 +162,7 @@ class OaEnricher:
             # 保留 lookup 独有的元数据，不改变已有输出字段。
             info.update(title=data.get("title"), publisher=data.get("publisher"))
             return info
-        except (httpx.HTTPError, ValueError, TypeError) as e:
+        except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as e:
             logger.debug("Unpaywall lookup %s 失败: %s", doi, type(e).__name__)
             return None
 

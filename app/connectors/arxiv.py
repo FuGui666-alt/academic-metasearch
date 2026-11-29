@@ -15,22 +15,38 @@ NS = {
 }
 
 # 用户输入直接进 Lucene 语法时，AND/OR/括号/引号会改变检索语义，
-# 甚至让整个请求 400。这里把输入当“词袋”处理：每个词加引号后按 AND
-# 组合，既保留普通多词查询的含义，也不再解释任何查询语法。
+# 甚至让整个请求 400。这里把输入当“词袋”处理：普通词和引号短语都按字面
+# 加引号后按 AND 组合，既保留普通多词查询和显式短语的含义，也不再解释
+# 任何查询语法。
 _ARXIV_MAX_TERMS = 12
 _ARXIV_BOOLEAN = {"AND", "OR", "ANDNOT"}
+_ARXIV_TOKEN = re.compile(r'"([^"]*)"|(\S+)')
 
 
 def _arxiv_search_query(query: str) -> str:
-    """把自由文本转成安全的 arXiv 查询串（每个词按字面匹配）。"""
+    """把自由文本转成安全的 arXiv 查询串（每个词/短语按字面匹配）。
+
+    双引号包裹的内容保留为短语（如 ``"soil water"`` → ``all:"soil water"``），
+    不再拆成两个独立的 AND 词；未加引号的 AND/OR/ANDNOT 视为语法噪声剔除。
+    """
     terms: list[str] = []
-    for raw in re.split(r"\s+", (query or "").strip()):
-        token = raw.strip().strip("()").strip()
-        if not token or token.upper() in _ARXIV_BOOLEAN:
-            continue
-        token = token.replace('"', "").replace("\\", "")
+
+    def add(token: str) -> None:
+        token = token.strip().strip("()").strip()
+        token = token.replace("\\", "")
         if token:
             terms.append(token)
+
+    for match in _ARXIV_TOKEN.finditer((query or "").strip()):
+        quoted, bare = match.group(1), match.group(2)
+        if quoted is not None:
+            add(quoted)
+            continue
+        token = (bare or "").strip().strip("()").strip()
+        if not token or token.upper() in _ARXIV_BOOLEAN:
+            continue
+        add(token.replace('"', ""))
+
     if not terms:
         # 纯运算符/标点输入：退化成一个字面词，避免生成非法查询。
         fallback = re.sub(r'["\\()]', " ", query or "").strip()

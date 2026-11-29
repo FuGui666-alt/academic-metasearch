@@ -182,11 +182,17 @@ async def citations(id: str, limit: int = 25) -> dict:
     """
     from app.citations import CitationClient
 
+    try:
+        limit_n = int(limit)
+    except (TypeError, ValueError):
+        return {"error": "limit 必须是 1~50 的整数"}
+    limit_n = max(1, min(limit_n, 50))
+
     client = CitationClient()
     work_id = await client.resolve_work_id((id or "").strip())
     if not work_id:
         return {"error": "无法解析该标识符（支持 OpenAlex work id / DOI）"}
-    data = await client.both(work_id, limit=max(1, min(int(limit), 50)))
+    data = await client.both(work_id, limit=limit_n)
     return {"input": id, **data}
 
 

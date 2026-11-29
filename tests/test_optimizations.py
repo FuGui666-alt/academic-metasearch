@@ -9,15 +9,20 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
+import pytest
+
 from app.aggregator import Aggregator, SourceResult
 from app.cache import SEARCH_CACHE, TTLCache
+from app.citations import CitationClient
 from app.connectors.arxiv import ArxivConnector
 from app.connectors.datacite import DataCiteConnector
 from app.connectors.openaire import OpenAireConnector
 from app.connectors.openalex import OpenAlexConnector
 from app.connectors.semanticscholar import SemanticScholarConnector
 from app.connectors.zenodo import ZenodoConnector
-from app.enrich import _doi_path
+from app.enrich import OaEnricher, _doi_path
+from app.redact import redact_secrets
 
 
 class FakeResponse:
@@ -63,6 +68,13 @@ def test_arxiv_query_is_literal_terms_not_lucene_syntax():
     assert client.params["search_query"] == (
         'all:"soil" AND all:"water" AND all:"test" AND all:"x"'
     )
+
+
+def test_arxiv_quoted_phrase_is_preserved():
+    empty = """<feed xmlns="http://www.w3.org/2005/Atom"></feed>"""
+    client = FakeClient({}, text=empty)
+    asyncio.run(ArxivConnector(client).search('"soil water" AND test'))
+    assert client.params["search_query"] == 'all:"soil water" AND all:"test"'
 
 
 def test_openalex_api_key_is_optional(monkeypatch):
@@ -143,6 +155,72 @@ def test_semanticscholar_non_list_authors_does_not_crash():
     payload = {"data": [{"title": "Paper", "authors": "bad"}]}
     record = asyncio.run(SemanticScholarConnector(FakeClient(payload)).search("q"))[0]
     assert record.authors == []
+
+
+def test_redact_secrets_hides_query_values():
+    text = (
+        "HTTPStatusError: Client error '403 Forbidden' for url "
+        "'https://api.openalex.org/works?api_key=sk-live&mailto=a@b.com&per-page=10'"
+    )
+    out = redact_secrets(text)
+    assert "sk-live" not in out
+    assert "a@b.com" not in out
+    assert "api_key=***" in out
+    assert "mailto=***" in out
+    assert "per-page=10" in out
+
+
+def test_source_error_is_redacted_before_reaching_clients():
+    class BoomConnector:
+        name = "boom"
+        label = "Boom"
+        timeout = 1.0
+
+        def __init__(self, client):
+            self.client = client
+
+        async def search(self, query, limit=20):
+            raise RuntimeError("GET https://api.example/x?api_key=secret&mailto=a@b.com")
+
+    stat, records = asyncio.run(
+        Aggregator()._run_one(None, BoomConnector, "q", 20)
+    )
+    assert records == []
+    assert stat.ok is False
+    assert "secret" not in (stat.error or "")
+    assert "a@b.com" not in (stat.error or "")
+
+
+def test_citation_client_enforces_its_timeout():
+    class SlowClient:
+        async def get(self, *args, **kwargs):
+            await asyncio.sleep(0.05)
+
+    with pytest.raises(httpx.TimeoutException):
+        asyncio.run(CitationClient(timeout=0.01)._get(SlowClient(), "https://x", {}))
+
+
+def test_mcp_citations_rejects_non_numeric_limit():
+    import mcp_server
+
+    data = asyncio.run(mcp_server.citations("W1", limit="abc"))
+    assert data == {"error": "limit 必须是 1~50 的整数"}
+
+
+def test_enrich_lookup_applies_per_request_timeout(monkeypatch):
+    class SlowClient:
+        async def get(self, *args, **kwargs):
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(
+        "app.connectors.base.get_shared_client", lambda: SlowClient()
+    )
+    result = asyncio.run(
+        OaEnricher(per_request_timeout=0.01, budget_seconds=0.1).enrich_lookup(
+            "10.1000/x"
+        )
+    )
+    assert result is None
 
 
 def test_mcp_limit_rejects_non_numeric_with_structured_error():

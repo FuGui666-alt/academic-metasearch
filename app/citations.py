@@ -21,6 +21,7 @@ import httpx
 
 from .connectors.base import get_shared_client, metadata_email, openalex_api_key
 from .normalize import normalize_doi
+from .redact import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +97,15 @@ class CitationClient:
         key = openalex_api_key()
         if key:
             query["api_key"] = key
-        r = await client.get(url, params=query)
+        try:
+            r = await asyncio.wait_for(
+                client.get(url, params=query), timeout=self.timeout
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            # 统一转成 httpx 异常，调用方现有的 HTTPError 分支即可处理。
+            raise httpx.TimeoutException(
+                f"OpenAlex 请求超时（>{self.timeout:.0f}s）"
+            ) from None
         r.raise_for_status()
         return r.json()
 
@@ -213,7 +222,7 @@ class CitationClient:
             "citing": [] if isinstance(citing_res, Exception) else citing_res,
             "referenced": [] if isinstance(ref_res, Exception) else ref_res,
             "errors": {
-                k: str(v)
+                k: redact_secrets(str(v))
                 for k, v in (("citing", citing_res), ("referenced", ref_res))
                 if isinstance(v, Exception)
             },

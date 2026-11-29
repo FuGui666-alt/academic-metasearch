@@ -30,6 +30,7 @@ from .connectors import REGISTRY
 from .connectors.base import get_shared_client
 from .merger import _combine, _should_fuzzy_merge, merge, rank_results
 from .models import MergedRecord, PaperRecord
+from .redact import redact_secrets
 
 # 中文查询下默认跳过的数据源：
 #   - Europe PMC 按英文词干拆分匹配，中文查询会返回完全无关的条目
@@ -540,6 +541,6 @@ class Aggregator:
             return (
                 SourceResult(name=cls.name, label=cls.label, ok=False,
                              elapsed_ms=int((time.perf_counter() - t0) * 1000),
-                             error=f"{type(e).__name__}: {e}"),
+                             error=redact_secrets(f"{type(e).__name__}: {e}")),
                 [],
             )

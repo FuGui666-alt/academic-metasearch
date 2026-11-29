@@ -15,9 +15,11 @@ from fastapi.responses import (
     StreamingResponse,
 )
 
+from . import __version__
 from .aggregator import Aggregator
 from .bibliography_api import router as bibliography_router
 from .connectors import REGISTRY
+from .redact import redact_secrets
 
 if getattr(sys, "frozen", False):
     # PyInstaller 便携版（onedir）：web 静态文件随包解到 _MEIPASS 下
@@ -38,7 +40,7 @@ async def lifespan(_: FastAPI):
     await close_shared_client()
 
 
-app = FastAPI(title="学术元搜索", version="0.1.1", lifespan=lifespan)
+app = FastAPI(title="学术元搜索", version=__version__, lifespan=lifespan)
 app.include_router(bibliography_router)
 aggregator = Aggregator(timeout=15.0)
 
@@ -160,7 +162,12 @@ async def api_search_stream(
                 yield f"event: {ev['event']}\ndata: {payload}\n\n"
         except Exception as e:  # 流中断时也给出结构化错误
             err = json.dumps(
-                {"message": f"{type(e).__name__}: {e}"}, ensure_ascii=False
+                {
+                    "message": redact_secrets(
+                        f"{type(e).__name__}: {e}"
+                    )
+                },
+                ensure_ascii=False,
             )
             yield f"event: error\ndata: {err}\n\n"
 

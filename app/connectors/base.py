@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .. import __version__
 from ..models import PaperRecord
 
 # 共享的 httpx 客户端配置：统一 UA + 合理超时
@@ -49,7 +50,7 @@ def user_agent() -> str:
     站点标识默认不出现在 UA 里；自部署时可通过 METASEARCH_SITE
     环境变量注入自己的主页地址（礼貌池惯例是「项目页 + 联系邮箱」）。
     """
-    ua = "AcademicMetasearch/0.1.1"
+    ua = f"AcademicMetasearch/{__version__}"
     site = os.environ.get("METASEARCH_SITE", "").strip()
     if site:
         ua += f" ({site})"
