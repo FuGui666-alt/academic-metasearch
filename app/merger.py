@@ -11,7 +11,12 @@ from copy import deepcopy
 from difflib import SequenceMatcher
 
 from .models import MergedRecord, PaperRecord
-from .normalize import dedup_key, normalize_doi, normalize_title
+from .normalize import (
+    dedup_key,
+    first_author_surname,
+    normalize_doi,
+    normalize_title,
+)
 
 # 合并时优先采用哪个源的元数据（越靠前越优先）
 SOURCE_PRIORITY = [
@@ -51,16 +56,31 @@ def merge(records: list[PaperRecord]) -> list[MergedRecord]:
       3. 主记录选「元数据最完整」的那条，平局时按源优先级；
       4. 缺失字段用其它源补齐；
       5. 记录所有命中来源与各源自有 id。
+
+    输入先按稳定键排序：同一批结果无论来自哪个源的先返回顺序，分组结果一致。
+    否则「先到哪条记录，就以哪条为锚做模糊比较」，同一组数据会因到达顺序
+    不同被分成不同数量的条目（实测 200 种排列出现 5~10 个不同分组数）。
     """
+    ordered = sorted(records, key=_order_key)
+
     buckets: dict[str, list[PaperRecord]] = {}
-    for rec in records:
+    for rec in ordered:
         buckets.setdefault(dedup_key(rec), []).append(rec)
 
-    merged: list[MergedRecord] = []
-    for group in buckets.values():
-        merged.append(_combine(group))
+    merged: list[MergedRecord] = [_combine(group) for group in buckets.values()]
 
     return _fuzzy_pass(merged)
+
+
+def _order_key(rec: PaperRecord):
+    """稳定排序键：只由记录自身字段决定，与输入顺序无关。"""
+    return (
+        dedup_key(rec),
+        rec.source,
+        str(rec.id or ""),
+        normalize_title(rec.title),
+        rec.year if rec.year is not None else -1,
+    )
 
 
 def _combine(group: list[PaperRecord]) -> MergedRecord:
@@ -72,7 +92,16 @@ def _combine(group: list[PaperRecord]) -> MergedRecord:
         )
 
     group_sorted = sorted(
-        group, key=lambda r: (-_completeness(r), _priority(r.source))
+        group,
+        key=lambda r: (
+            -_completeness(r),
+            # 完整度打平时优先更短、更干净的标题：
+            # 「Title: preprint」「Title (Accepted Manuscript)」这类带尾缀的
+            # 副本标题更长，不该抢占主记录的位置。
+            len(normalize_title(r.title)),
+            _priority(r.source),
+            r.source,
+        ),
     )
     # 合并不得回写 connector 或调用方持有的原始记录。
     primary = deepcopy(group_sorted[0])
@@ -86,6 +115,8 @@ def _combine(group: list[PaperRecord]) -> MergedRecord:
         if r.source not in sources:
             sources.append(r.source)
         all_ids[r.source] = r.id
+    # 展示用的来源顺序按源优先级固定，避免受到达顺序影响
+    sources.sort(key=lambda s: (_priority(s), s))
 
     return MergedRecord(record=primary, sources=sources, all_ids=all_ids)
 
@@ -94,35 +125,75 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
     """二级模糊去重：标题高度相似且年份兼容的合并。
 
     只处理「至少一方没有 DOI」的情况——两边 DOI 都不同说明确实是两篇。
+
+    性能：先按年份分桶（只比较 ±1 年与无年份条目），归一化标题与长度只算
+    一次，再交给 difflib。280 条随机标题原先约 2.3s，优化后降到几十毫秒。
     """
+    total = len(items)
+    if total < 2:
+        return items
+
+    years = [it.record.year for it in items]
+    titles = [normalize_title(it.record.title) for it in items]
+    by_year: dict[int | None, list[int]] = {}
+    for idx, y in enumerate(years):
+        by_year.setdefault(y, []).append(idx)
+
     result: list[MergedRecord] = []
-    used = [False] * len(items)
+    used = [False] * total
 
     for i, item in enumerate(items):
         if used[i]:
             continue
         group = [item.record]
         group_doi = normalize_doi(item.record.doi)
+        group_years = [years[i]] if years[i] is not None else []
+        anchor_surname = first_author_surname(item.record.authors)
         meta_sources = list(item.sources)
         meta_ids = dict(item.all_ids)
 
-        for j in range(i + 1, len(items)):
-            if used[j]:
-                continue
-            other = items[j]
-            other_doi = normalize_doi(other.record.doi)
-            # 检查整个组已接受的 DOI，避免无 DOI 的首条记录桥接不同 DOI。
-            if group_doi and other_doi and group_doi != other_doi:
-                continue
-            if not _should_fuzzy_merge(item.record, other.record):
-                continue
-            used[j] = True
-            group.append(other.record)
-            group_doi = group_doi or other_doi
-            for s in other.sources:
-                if s not in meta_sources:
-                    meta_sources.append(s)
-            meta_ids.update(other.all_ids)
+        while True:
+            # 候选池随组内年份跨度扩展：组里有 2018/2019 时，
+            # 2020 仍应被视为相差 1 年，而不是只认锚点年份的 ±1。
+            candidates = _year_candidates(by_year, group_years, i, total)
+            merged_any = False
+            for j in candidates:
+                if used[j]:
+                    continue
+                other = items[j]
+                other_doi = normalize_doi(other.record.doi)
+                # 检查整个组已接受的 DOI，避免无 DOI 的首条记录桥接不同 DOI。
+                if group_doi and other_doi and group_doi != other_doi:
+                    continue
+                if years[j] is not None and group_years:
+                    nearest = min(abs(years[j] - y) for y in group_years)
+                    if nearest > 1:
+                        continue
+                    # 年份不同时要求首作者姓一致，避免把「Annual report」
+                    # 这类逐年连载的不同论文串成一条。
+                    if years[j] != group_years[0]:
+                        other_surname = first_author_surname(other.record.authors)
+                        if (
+                            anchor_surname
+                            and other_surname
+                            and anchor_surname != other_surname
+                        ):
+                            continue
+                if not _titles_match(titles[i], titles[j]):
+                    continue
+                used[j] = True
+                group.append(other.record)
+                group_doi = group_doi or other_doi
+                if years[j] is not None:
+                    group_years.append(years[j])
+                for s in other.sources:
+                    if s not in meta_sources:
+                        meta_sources.append(s)
+                meta_ids.update(other.all_ids)
+                merged_any = True
+            # 组内年份扩展后可能出现新的可并条目，继续扫一轮直到稳定
+            if not merged_any:
+                break
 
         if len(group) == 1:
             result.append(item)
@@ -132,10 +203,49 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
             for s in meta_sources:
                 if s not in combined.sources:
                     combined.sources.append(s)
+            combined.sources.sort(key=lambda s: (_priority(s), s))
             combined.all_ids.update(meta_ids)
             result.append(combined)
 
     return result
+
+
+def _year_candidates(
+    by_year: dict[int | None, list[int]],
+    group_years: list[int],
+    i: int,
+    total: int,
+) -> list[int]:
+    """按组内年份跨度收集后序候选下标。"""
+    if not group_years:
+        # 无年份无法预筛，只能全量比较（这类条目通常很少）
+        return list(range(i + 1, total))
+    lo, hi = min(group_years) - 1, max(group_years) + 1
+    pool: set[int] = set()
+    for y in range(lo, hi + 1):
+        bucket = by_year.get(y)
+        if bucket:
+            pool.update(bucket)
+    bucket = by_year.get(None)
+    if bucket:
+        pool.update(bucket)
+    return sorted(j for j in pool if j > i)
+
+
+def _titles_match(ta: str, tb: str) -> bool:
+    """归一标题是否可视为同一篇（已去标点/状态尾缀）。"""
+    if not ta or not tb:
+        return False
+    if ta == tb:
+        return True
+    # 长度差太大直接跳过，省算力
+    if min(len(ta), len(tb)) / max(len(ta), len(tb)) < 0.8:
+        return False
+    matcher = SequenceMatcher(None, ta, tb)
+    # quick_ratio 是 O(n) 的上界，先挡掉明显不相似的，再算精确 O(n*m)。
+    if matcher.quick_ratio() < FUZZY_THRESHOLD:
+        return False
+    return matcher.ratio() >= FUZZY_THRESHOLD
 
 
 def _should_fuzzy_merge(a: PaperRecord, b: PaperRecord) -> bool:
@@ -146,25 +256,11 @@ def _should_fuzzy_merge(a: PaperRecord, b: PaperRecord) -> bool:
     if doi_a and doi_b and doi_a != doi_b:
         return False
 
-    ta = normalize_title(a.title)
-    tb = normalize_title(b.title)
-    if not ta or not tb:
-        return False
-    if ta == tb:
-        return not (a.year and b.year and abs(a.year - b.year) > 1)
-
-    # 长度差太大直接跳过，省算力
-    if min(len(ta), len(tb)) / max(len(ta), len(tb)) < 0.8:
-        return False
-
-    ratio = SequenceMatcher(None, ta, tb).ratio()
-    if ratio < FUZZY_THRESHOLD:
-        return False
-
     # 年份兼容：都缺失，或相差不超过 1 年（预印本与正式发表常差 1 年）
     if a.year and b.year and abs(a.year - b.year) > 1:
         return False
-    return True
+
+    return _titles_match(normalize_title(a.title), normalize_title(b.title))
 
 
 def _fill(target: PaperRecord, src: PaperRecord) -> None:

@@ -2,8 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import date
 from enum import Enum
 from typing import Any
+
+# 可接受的最晚年份：留 5 年余量，既容纳「在线优先出版」的跨年标注，
+# 又能挡掉 20245 这类明显脏数据。
+_MAX_PLAUSIBLE_YEAR = date.today().year + 5
 
 
 class EntityType(str, Enum):
@@ -57,6 +62,10 @@ class PaperRecord:
                 self.year = int(self.year)
             except (ValueError, TypeError):
                 self.year = None
+        # 年份合法性：上游偶尔给出 20、-5、20245 之类脏值；保留会让这些记录
+        # 按年份排序时排到最前/最后，也会让「同标题不同年」被判成不同论文。
+        if self.year is not None and not (1000 <= self.year <= _MAX_PLAUSIBLE_YEAR):
+            self.year = None
         if self.citation_count is not None:
             try:
                 self.citation_count = int(self.citation_count)

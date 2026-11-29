@@ -30,9 +30,16 @@ def test_a01_ranking_preserves_incremental_indexes(match_kind):
     original = list(merger.items)
     ranked = merger.ranked()
     assert ranked is not merger.items
-    assert ranked == list(reversed(original))
     assert merger.items == original
-    assert merger._by_year[2020] == {0}
+    # ranked() 按综合分降序，且不改变内部顺序（下标索引仍有效）
+    assert [m.record.source for m in ranked] == ["b", "a"]
+    assert [m.record.extra["_final_score"] for m in ranked] == sorted(
+        [m.record.extra["_final_score"] for m in ranked], reverse=True
+    )
+    alpha_idx = next(
+        k for k, m in enumerate(merger.items) if m.record.year == 2020
+    )
+    assert merger._by_year[2020] == {alpha_idx}
 
     incoming = PaperRecord(
         source="c", title="Alpha research studys", year=2020,
@@ -40,8 +47,9 @@ def test_a01_ranking_preserves_incremental_indexes(match_kind):
     )
     assert merger.add_batch([incoming]) == (0, 1)
     assert len(merger.items) == 2
-    assert merger.items[0].sources == ["a", "c"]
-    assert merger.items[1].sources == ["b"]
+    by_source = {frozenset(m.sources): m for m in merger.items}
+    assert by_source[frozenset({"a", "c"})].sources == ["a", "c"]
+    assert by_source[frozenset({"b"})].sources == ["b"]
     assert [m.record.title for m in merger.ranked()] == [
         "Beta unrelated work", "Alpha research study"
     ]
@@ -131,7 +139,7 @@ def test_a03_cache_statistics_are_request_local(offline_aggregator, writer, read
 
     async def run():
         first_names, first = await source_stats(agg, query, original_sources, writer)
-        assert first_names == excluded + ["openalex"]
+        assert first_names == [*excluded, "openalex"]
         if writer == "search":
             first.sources[0].error = "caller mutation"
         for _ in range(2):
@@ -179,9 +187,9 @@ def test_a03_enriched_stream_cache_has_only_queried_statistics(
 
     async def run():
         names, _ = await source_stats(agg, query, sources, "stream", enrich_oa=True)
-        assert names == excluded + ["openalex"]
+        assert names == [*excluded, "openalex"]
         names, response = await source_stats(agg, query, sources, "stream", enrich_oa=True)
-        assert names == excluded + ["openalex"]
+        assert names == [*excluded, "openalex"]
         assert response["cached"] is True
         names, _ = await source_stats(agg, query, ["openalex"], "stream", enrich_oa=True)
         assert names == ["openalex"]

@@ -12,6 +12,14 @@ _TAIL_NOISE = re.compile(
     r"a\s+review|review|survey|a\s+survey)[\)）]?\s*)$",
     re.IGNORECASE,
 )
+# 出版状态尾缀：同一篇论文在不同库里的标题常写成
+# 「Title: preprint」「Title (Accepted Manuscript)」「Title 预印本」。
+# 这类尾缀不改变论文身份，归一化后去掉，才能与正式版命中同一条。
+_STATUS_SUFFIX = re.compile(
+    r"\s*(?:preprint|accepted\s+manuscript|supplementary\s+material|"
+    r"预印本|网络首发|优先出版)\s*$",
+    re.IGNORECASE,
+)
 _CN_NUM = str.maketrans("０１２３４５６７８９", "0123456789")
 _DOI = re.compile(r"^10\.\d{4,9}/\S+$", re.IGNORECASE)
 
@@ -30,6 +38,7 @@ def normalize_title(title: str | None) -> str:
     t = clean_text(title)
     if not t:
         return ""
+    t = _STATUS_SUFFIX.sub("", t)
     t = _TAIL_NOISE.sub("", t)
     return _WS.sub(" ", t).strip()
 
@@ -64,6 +73,13 @@ def first_author_surname(authors: list[str]) -> str:
     name = first.strip()
     if not name:
         return ""
+    # 「Family, Given」是 BibTeX/RIS/EndNote 的标准倒装写法，姓氏在逗号前。
+    # 旧实现按空格取末词，会把 "Zhang, Wei" 的姓氏解析成 "wei"，使同一篇
+    # 论文在不同库里的去重键不同（只能靠模糊兜底，标题有差异就漏合并）。
+    if "," in name:
+        family = name.split(",", 1)[0].strip()
+        if family:
+            return family.lower()
     if all("\u4e00" <= ch <= "\u9fff" for ch in name if ch.isalpha()) and name:
         return name[:2]
     parts = name.replace(",", " ").split()
