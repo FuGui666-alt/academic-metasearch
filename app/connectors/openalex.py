@@ -120,14 +120,14 @@ def _inv_to_text(inv: dict[str, list[int]]) -> str | None:
     """OpenAlex 的倒排摘要还原成普通文本。"""
     if not isinstance(inv, dict) or not inv:
         return None
-    pairs: list[tuple[int, str]] = []
-    for word, positions in inv.items():
-        # 防御：上游异常结构（非 str 词 / 非 int 位置列表）不导致整源失败
-        if not isinstance(word, str) or not isinstance(positions, list):
-            continue
-        for p in positions:
-            if isinstance(p, int):
-                pairs.append((p, word))
+    # 防御：上游异常结构（非 str 词 / 非 int 位置列表）不导致整源失败
+    pairs: list[tuple[int, str]] = [
+        (p, word)
+        for word, positions in inv.items()
+        if isinstance(word, str) and isinstance(positions, list)
+        for p in positions
+        if isinstance(p, int)
+    ]
     if not pairs:
         return None
     pairs.sort(key=lambda x: x[0])

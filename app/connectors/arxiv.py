@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import re
-import xml.etree.ElementTree as ET
 
 from ..models import EntityType, OaStatus, PaperRecord
+from ._xml import parse_xml, response_bytes
 from .base import BaseConnector, register
 
 API = "https://export.arxiv.org/api/query"
@@ -67,13 +67,15 @@ class ArxivConnector(BaseConnector):
         params = {
             "search_query": _arxiv_search_query(query),
             "start": 0,
-            "max_results": min(limit, 30),
+            # arXiv 单次最多 2000 条；这里与 API/README 的 limit 上限（50）
+            # 对齐。旧实现静默截到 30，用户选 50 时只回 30 条却没有任何提示。
+            "max_results": min(limit, 50),
             "sortBy": "relevance",
         }
         r = await self.client.get(API, params=params)
         r.raise_for_status()
 
-        root = ET.fromstring(r.text)
+        root = parse_xml(response_bytes(r))
         entries = root.findall("a:entry", NS)
 
         out: list[PaperRecord] = []

@@ -42,6 +42,21 @@ def _email() -> str:
     )
 
 
+_PLACEHOLDER_WARNED = False
+
+
+def _warn_placeholder_email_once() -> None:
+    """占位邮箱只提示一次，避免每个检索批次都刷日志。"""
+    global _PLACEHOLDER_WARNED
+    if _PLACEHOLDER_WARNED:
+        return
+    _PLACEHOLDER_WARNED = True
+    logger.warning(
+        "未配置 METADATA_EMAIL/UNPAYWALL_EMAIL，Unpaywall 会拒收占位邮箱，"
+        "开放获取标注可能全部为空；设置真实邮箱后自动生效。"
+    )
+
+
 def _parse_oa_response(data: object) -> dict:
     """校验上游 JSON 的公共 OA 字段；坏响应由调用方按单 DOI 降级。"""
     if not isinstance(data, dict) or not isinstance(data.get("is_oa"), bool):
@@ -93,7 +108,14 @@ class OaEnricher:
 
         只查询「有 DOI 且非 open」的记录。
         """
+        from .connectors.base import is_placeholder_email
         from .normalize import normalize_doi
+
+        if is_placeholder_email():
+            # Unpaywall 会拒收 example.com 邮箱（422）。这里只提示不中断：
+            # 保留真实请求行为便于自部署者验证链路，/api/health 也会把
+            # 「未配置邮箱」作为告警暴露出去。
+            _warn_placeholder_email_once()
 
         targets: dict[str, object] = {}
         for r in records:

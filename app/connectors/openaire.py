@@ -7,9 +7,8 @@
 """
 from __future__ import annotations
 
-import xml.etree.ElementTree as ET
-
 from ..models import EntityType, OaStatus, PaperRecord
+from ._xml import parse_xml, response_bytes
 from .base import BaseConnector, register
 
 API = "https://api.openaire.eu/search/publications"
@@ -62,7 +61,7 @@ class OpenAireConnector(BaseConnector):
         r = await self.client.get(API, params=params)
         r.raise_for_status()
 
-        root = ET.fromstring(r.text)
+        root = parse_xml(response_bytes(r))
         # 兼容命名空间；只取 results 容器的直接子节点，避免把内层实体 result
         # 与外层条目混在一起、造成字段串读。
         items = []

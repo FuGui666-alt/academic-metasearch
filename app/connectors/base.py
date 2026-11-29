@@ -21,6 +21,9 @@ DEFAULT_HEADERS = {
 }
 
 
+PLACEHOLDER_EMAIL = "noreply@example.com"
+
+
 def metadata_email() -> str:
     """OpenAlex / Crossref 等礼貌池（polite pool）要求的联系邮箱。
 
@@ -31,8 +34,19 @@ def metadata_email() -> str:
     """
     return (
         os.environ.get("METADATA_EMAIL", "").strip()
-        or "noreply@example.com"
+        or PLACEHOLDER_EMAIL
     )
+
+
+def is_placeholder_email() -> bool:
+    """当前是否仍在使用占位邮箱。
+
+    占位邮箱会让 Unpaywall 的开放获取查询直接失败（上游拒收 example.com），
+    前端「开放获取」标记会静默全空。健康检查把它暴露成告警，避免把
+    「没配置」误读成「这批论文都不开放」。
+    """
+    email = metadata_email().strip().lower()
+    return not email or email.endswith("@example.com")
 
 
 def openalex_api_key() -> str:
