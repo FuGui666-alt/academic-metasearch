@@ -19,6 +19,7 @@ OAI-PMH 是图书馆行业的标准协议（VuFind / paper-search-mcp 都用它�
 """
 from __future__ import annotations
 
+import contextlib
 import sys
 import time
 from urllib.parse import urljoin, urlparse
@@ -27,11 +28,9 @@ import httpx
 
 # Windows 控制台默认 GBK，强制 UTF-8 避免中文与符号报错
 if hasattr(sys.stdout, "reconfigure"):
-    try:
+    # 非交互终端可能不提供可配置的 stdout，不影响探测功能。
+    with contextlib.suppress(AttributeError, OSError):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except (AttributeError, OSError):
-        # 非交互终端可能不提供可配置的 stdout，不影响探测功能。
-        pass
 
 UA = "OAI-Probe/1.0 (academic metasearch; one-shot identify)"
 

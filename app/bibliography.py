@@ -27,8 +27,7 @@ _META_FIELDS = (
     "booktitle", "editor", "edition", "series", "number", "chapter",
     "note", "isbn", "issn", "language", "month", "date", "citation_key",
 )
-_BIB_META = {"number": "issue", **{key: key for key in _META_FIELDS}}
-_BIB_META["number"] = "issue"
+_BIB_META = {key: ("issue" if key == "number" else key) for key in _META_FIELDS}
 _RIS_META = {
     "VL": "volume", "IS": "issue", "PB": "publisher", "CY": "address",
     "SN": "issn", "ET": "edition", "LA": "language", "N1": "note",
@@ -709,7 +708,7 @@ def _citation_keys(records: list[dict]) -> list[str]:
 
 def _export_bibtex(records: list[dict], keys: list[str], warnings: list[str]) -> str:
     entries = []
-    for record, key in zip(records, keys):
+    for record, key in zip(records, keys, strict=True):
         metadata = record["extra"]["bibliography"]
         kind = metadata.get("entry_type", "misc").lower()
         if not re.fullmatch(r"[a-z]+", kind) or kind in ("string", "preamble", "comment"):
@@ -744,7 +743,7 @@ def _export_ris(records: list[dict], keys: list[str], warnings: list[str]) -> st
     mapping = {"volume": "VL", "issue": "IS", "publisher": "PB", "address": "CY",
                "issn": "SN", "isbn": "SN", "edition": "ET", "language": "LA", "note": "N1",
                "series": "T3", "number": "M1", "chapter": "SE", "date": "DA"}
-    for record, key in zip(records, keys):
+    for record, key in zip(records, keys, strict=True):
         metadata = record["extra"]["bibliography"]
         kind = metadata.get("entry_type", "misc").lower()
         lines = ["TY  - " + _BIB_RIS_TYPE.get(kind, "GEN"), "ID  - " + key]
@@ -802,7 +801,7 @@ def _export_csl(records: list[dict], keys: list[str], warnings: list[str]) -> st
                "publisher": "publisher", "address": "publisher-place", "edition": "edition",
                "series": "collection-title", "number": "collection-number", "chapter": "chapter-number",
                "isbn": "ISBN", "issn": "ISSN", "language": "language", "note": "note"}
-    for record, key in zip(records, keys):
+    for record, key in zip(records, keys, strict=True):
         metadata = record["extra"]["bibliography"]
         item = {"id": key, "type": _BIB_CSL_TYPE.get(metadata.get("entry_type", "misc").lower(), "document"), "title": record["title"]}
         if record["authors"]:

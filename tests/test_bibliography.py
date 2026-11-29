@@ -347,7 +347,7 @@ def test_bibtex_export_real_readback_every_primary_field_and_literal_escapes():
     records = import_bibliography(BIB)["results"]
     outcome = export_bibliography(records)
     loaded = import_bibliography(outcome["content"], "bibtex")["results"]
-    for original, readback in zip(records, loaded):
+    for original, readback in zip(records, loaded, strict=True):
         for field in ("title", "authors", "year", "doi", "venue", "abstract", "keywords", "landing_url"):
             assert readback[field] == original[field], field
         expected_meta = {k: v for k, v in original["extra"]["bibliography"].items() if k != "citation_key"}
@@ -360,7 +360,7 @@ def test_bibtex_export_real_readback_every_primary_field_and_literal_escapes():
 def test_ris_export_real_readback_retains_primary_fields():
     records = import_bibliography(RIS)["results"]
     loaded = import_bibliography(export_bibliography(records, "ris")["content"], "ris")["results"]
-    for first, second in zip(records, loaded):
+    for first, second in zip(records, loaded, strict=True):
         for field in ("title", "authors", "year", "doi", "venue", "abstract", "keywords", "landing_url", "extra"):
             assert first[field] == second[field], field
 
@@ -409,15 +409,15 @@ def test_bibtex_entry_type_and_title_cannot_inject_entries():
 
 
 def test_nested_arbitrary_extra_and_unknown_fields_never_leak():
-    secret = "DO_NOT_LEAK_SECRET"
+    sentinel = "DO_NOT_LEAK_SENTINEL"
     cycle = {}
     cycle["self"] = cycle
-    raw = {"title": "Valid", "extra": {"tokens": secret, "cycle": cycle,
-            "bibliography": {"volume": "1", "unsafe": {"nested": secret}}}, "fulltext_url": secret,
-           "all_ids": {"secret": secret}, "sources": [secret]}
+    raw = {"title": "Valid", "extra": {"tokens": sentinel, "cycle": cycle,
+            "bibliography": {"volume": "1", "unsafe": {"nested": sentinel}}}, "fulltext_url": sentinel,
+           "all_ids": {"secret": sentinel}, "sources": [sentinel]}
     for fmt in ("bibtex", "ris", "csl-json"):
         outcome = export_bibliography([raw], fmt)
-        assert secret not in outcome["content"]
+        assert sentinel not in outcome["content"]
         assert outcome["warnings"]
 
 

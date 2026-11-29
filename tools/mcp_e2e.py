@@ -15,8 +15,8 @@ PARAMS = StdioServerParameters(
 
 
 async def main():
-    async with stdio_client(PARAMS) as (read, write):
-        async with ClientSession(read, write) as session:
+    async with stdio_client(PARAMS) as (read, write), \
+            ClientSession(read, write) as session:
             init = await session.initialize()
             name = init.serverInfo.name
             print(f"握手 PASS: server={name}")

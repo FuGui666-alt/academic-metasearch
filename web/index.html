@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261113a">
+<link rel="stylesheet" href="/static/style.css?v=20261129a">
 </head>
 <body>
 <header class="topbar">
@@ -24,6 +24,13 @@
 
   <form class="searchbox" id="searchForm">
     <input id="q" name="q" type="search" placeholder="输入关键词，例如：土壤水分 遥感 / data paper / 数据集" autocomplete="off" autofocus>
+    <label class="limit-picker" title="每个数据源返回的条数">每源
+      <select id="limitSelect">
+        <option value="10">10 条</option>
+        <option value="20" selected>20 条</option>
+        <option value="50">50 条</option>
+      </select>
+    </label>
     <button type="submit" id="submitBtn">检索</button>
   </form>
 
@@ -82,6 +89,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261114a"></script>
+<script src="/static/app.js?v=20261129a"></script>
 </body>
 </html>

@@ -93,6 +93,28 @@ main { max-width: 980px; margin: 0 auto; padding: 0 20px 80px; }
 }
 .searchbox button:hover { filter: brightness(1.1); }
 .searchbox button:disabled { background: var(--panel-2); color: var(--muted); cursor: not-allowed; }
+/* 每源条数选择：贴在检索框右侧，与按钮同高 */
+.searchbox .limit-picker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+.searchbox .limit-picker select {
+  background: transparent;
+  color: var(--text);
+  border: none;
+  font-size: 13px;
+  padding: 10px 0;
+  outline: none;
+  cursor: pointer;
+}
 
 /* 工具条 */
 .toolbar {

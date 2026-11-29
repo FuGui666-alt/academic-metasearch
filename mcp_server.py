@@ -26,9 +26,9 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.fastmcp import FastMCP
 
-from app.aggregator import Aggregator  # noqa: E402
+from app.aggregator import Aggregator
 
 
 @asynccontextmanager

@@ -1,6 +1,8 @@
 """FastAPI 应用入口。"""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import re
 import sys
@@ -14,6 +16,7 @@ from fastapi.responses import (
     Response,
     StreamingResponse,
 )
+from starlette.datastructures import MutableHeaders
 
 from . import __version__
 from .aggregator import Aggregator
@@ -43,6 +46,46 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="学术元搜索", version=__version__, lifespan=lifespan)
 app.include_router(bibliography_router)
 aggregator = Aggregator(timeout=15.0)
+
+# SSE 心跳间隔（秒）：慢源（OpenAIRE）返回前的空窗期发注释行保活
+SSE_HEARTBEAT_SECONDS = 10.0
+
+
+class SecurityHeadersMiddleware:
+    """给所有 HTTP 响应补安全头。
+
+    刻意写成纯 ASGI 中间件而不是 `@app.middleware("http")`：
+    后者基于 BaseHTTPMiddleware，会给流式响应再加一层包装，历史上
+    出现过 SSE 被推迟/缓冲的问题。这里只在 response.start 阶段改头，
+    不碰 body，不影响 /api/search/stream 的逐条推送。
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for key, value in SECURITY_HEADERS.items():
+                    headers.setdefault(key, value)
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Permissions-Policy": "geolocation=(), microphone=(), camera=()",
+}
+
+app.add_middleware(SecurityHeadersMiddleware)
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
@@ -154,22 +197,52 @@ async def api_search_stream(
     src_list = [s.strip() for s in sources.split(",") if s.strip()] if sources is not None else None
 
     async def event_gen():
+        # 用「生产者任务 + 队列」代替直接 await 源生成器：源可能 20~30s
+        # 才回（OpenAIRE 实测），期间连接上一个字节都没有，nginx/公司代理
+        # 会按空闲超时掐断。队列超时就发一行 SSE 注释心跳（浏览器忽略）。
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def produce():
+            try:
+                async for ev in aggregator.search_stream(
+                    query, limit_per_source=limit, sources=src_list, enrich_oa=oa
+                ):
+                    await queue.put(("event", ev))
+            except Exception as e:  # 流中断时也给出结构化错误
+                await queue.put(("error", e))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(produce())
         try:
-            async for ev in aggregator.search_stream(
-                query, limit_per_source=limit, sources=src_list, enrich_oa=oa
-            ):
-                payload = json.dumps(ev["data"], ensure_ascii=False)
-                yield f"event: {ev['event']}\ndata: {payload}\n\n"
-        except Exception as e:  # 流中断时也给出结构化错误
-            err = json.dumps(
-                {
-                    "message": redact_secrets(
-                        f"{type(e).__name__}: {e}"
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(), timeout=SSE_HEARTBEAT_SECONDS
                     )
-                },
-                ensure_ascii=False,
-            )
-            yield f"event: error\ndata: {err}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+                    continue
+                if kind == "done":
+                    return
+                if kind == "error":
+                    err = json.dumps(
+                        {
+                            "message": redact_secrets(
+                                f"{type(payload).__name__}: {payload}"
+                            )
+                        },
+                        ensure_ascii=False,
+                    )
+                    yield f"event: error\ndata: {err}\n\n"
+                    return
+                data = json.dumps(payload["data"], ensure_ascii=False)
+                yield f"event: {payload['event']}\ndata: {data}\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
 
     return StreamingResponse(
         event_gen(),
@@ -184,7 +257,38 @@ async def api_search_stream(
 
 @app.get("/api/health")
 async def health():
-    return {"status": "ok", "connectors": len(REGISTRY)}
+    """健康检查：除了「进程活着」，还要暴露会静默降级功能的配置问题。
+
+    只返回 status=ok 时，用户排查「为什么开放获取标记全空」得去看日志；
+    这里直接把占位邮箱、无可用数据源这类问题变成可读告警。
+    """
+    from .cache import SEARCH_CACHE
+    from .connectors.base import is_placeholder_email
+
+    enabled = [n for n, c in REGISTRY.items() if c.enabled]
+    warnings: list[dict[str, str]] = []
+    if is_placeholder_email():
+        warnings.append({
+            "code": "placeholder_email",
+            "message": (
+                "未配置 METADATA_EMAIL，Unpaywall 开放获取标注会全部失效；"
+                "设置该环境变量后重启即可生效"
+            ),
+        })
+    if not enabled:
+        warnings.append({
+            "code": "no_enabled_sources",
+            "message": "所有数据源都被禁用，检索将始终返回空结果",
+        })
+
+    return {
+        "status": "ok",
+        "version": __version__,
+        "connectors": len(REGISTRY),
+        "enabled_sources": enabled,
+        "cache": SEARCH_CACHE.stats(),
+        "warnings": warnings,
+    }
 
 
 # DOI 白名单：仅放行形如 10.xxxx/yyy 的规范 DOI。

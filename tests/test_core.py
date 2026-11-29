@@ -106,13 +106,16 @@ def test_shared_search_survives_waiter_cancellation():
 
 
 def test_empty_source_list_is_not_default_all_sources():
-    with TestClient(app) as client:
-        with patch("app.main.aggregator.search", new_callable=AsyncMock) as search:
-            from app.aggregator import SearchOutcome
-            search.return_value = SearchOutcome(query="q")
-            response = client.get("/api/search", params={"q": "q", "sources": ""})
-            assert response.status_code == 200
-            assert search.await_args.kwargs["sources"] == []
+    with (
+        TestClient(app) as client,
+        patch("app.main.aggregator.search", new_callable=AsyncMock) as search,
+    ):
+        from app.aggregator import SearchOutcome
+
+        search.return_value = SearchOutcome(query="q")
+        response = client.get("/api/search", params={"q": "q", "sources": ""})
+        assert response.status_code == 200
+        assert search.await_args.kwargs["sources"] == []
 
 
 def test_stream_cached_result_contains_unknown_source():
@@ -211,20 +214,16 @@ def test_semantic_scholar_retry_after_header():
         async def get(self, url, params=None, headers=None):
             nonlocal call_count
             call_count += 1
-            resp = httpx.Response(
+            return httpx.Response(
                 429,
                 headers={"Retry-After": "0"},
                 request=httpx.Request("GET", url),
             )
-            return resp
 
     async def run():
         conn = SemanticScholarConnector(FakeS2Client())
-        try:
+        with pytest.raises(RateLimitedError):
             await conn.search("q")
-            assert False, "应该抛 RateLimitedError"
-        except RateLimitedError:
-            pass
         assert call_count == 2  # 原始请求 + 一次重试
 
     asyncio.run(run())

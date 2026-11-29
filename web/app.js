@@ -202,7 +202,9 @@
     liveSources = [];
     statusEl.innerHTML = `<span class="spinner"></span>正在并发检索各数据源…`;
 
-    const params = new URLSearchParams({ q, limit: "20" });
+    const limitSelect = document.getElementById("limitSelect");
+    const limit = limitSelect && limitSelect.value ? limitSelect.value : "20";
+    const params = new URLSearchParams({ q, limit });
     const enabledNames = [...document.querySelectorAll(".chip.on")]
       .map((c) => c.dataset.source)
       .filter(Boolean);
