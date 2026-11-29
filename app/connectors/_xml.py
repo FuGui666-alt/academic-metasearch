@@ -39,8 +39,11 @@ def parse_xml(content: bytes, max_bytes: int = MAX_XML_BYTES):
     """把上游响应体解析成 Element，拒绝超限与带 DTD 的文档。"""
     if len(content) > max_bytes:
         raise UnsafeXmlError(f"XML 响应体过大：{len(content)} 字节")
-    head = content[:4096].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+    # 必须扫全文：只查前 4 KB 时，`<!-- 5 KB 注释 --><!DOCTYPE ...>` 这类
+    # 前置填充可以直接绕过（实测绕过成功后实体被展开）。小写化后再查，
+    # 同时覆盖 `<!doctype` 与 `<!DOCTYPE` 两种写法。
+    lowered = content.lower()
+    if b"<!doctype" in lowered or b"<!entity" in lowered:
         raise UnsafeXmlError("XML 含 DTD/实体声明，已拒绝解析")
     if _SafeET is not None:  # pragma: no cover
         return _SafeET.fromstring(content)

@@ -85,6 +85,7 @@ class SearchOutcome:
     results: list[MergedRecord] = field(default_factory=list)
     sources: list[SourceResult] = field(default_factory=list)
     elapsed_ms: int = 0
+    enriched: int = 0
 
 
 class IncrementalMerger:
@@ -198,11 +199,21 @@ class Aggregator:
         self._inflight: dict[str, asyncio.Task] = {}
 
     # ---------- 一次性返回（原有行为） ----------
+    @staticmethod
+    def _cache_key(
+        query: str, limit_per_source: int, names: list[str], enrich_oa: bool
+    ) -> str:
+        """缓存键：参数不同不得串味，OA 是否增强也必须算进键里。"""
+        return TTLCache.make_key(
+            query, limit_per_source, ",".join(names), bool(enrich_oa)
+        )
+
     async def search(
         self,
         query: str,
         limit_per_source: int = 20,
         sources: list[str] | None = None,
+        enrich_oa: bool = False,
     ) -> SearchOutcome:
         names, unknown, skipped = self._resolve_sources(query, sources)
         outcome = SearchOutcome(query=query)
@@ -220,15 +231,14 @@ class Aggregator:
             )
 
         # 缓存命中：直接复用上次的全量结果（深拷贝，避免污染缓存）
-        cache_key = TTLCache.make_key(
-            query, limit_per_source, ",".join(names), False
-        )
+        cache_key = self._cache_key(query, limit_per_source, names, enrich_oa)
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
-            results, src_stats, elapsed_ms = cached
+            results, src_stats, elapsed_ms, enriched = cached
             outcome.results = results
             outcome.sources.extend(src_stats)
             outcome.elapsed_ms = elapsed_ms
+            outcome.enriched = enriched
             return outcome
 
         # singleflight（N2）：并发相同查询共享同一个扇出任务。缓存只在
@@ -238,7 +248,7 @@ class Aggregator:
         if task is None:
             task = asyncio.create_task(
                 self._search_uncached(
-                    cache_key, query, limit_per_source, names
+                    cache_key, query, limit_per_source, names, enrich_oa
                 ),
                 name="search:" + cache_key,
             )
@@ -250,10 +260,43 @@ class Aggregator:
         outcome.results = shared.results
         outcome.sources.extend(shared.sources)
         outcome.elapsed_ms = shared.elapsed_ms
+        outcome.enriched = shared.enriched
         # 完成回调也应有移除自己的机会，避免任务表在 asyncio.run 结束前残留。
         if self._inflight.get(cache_key) is task and task.done():
             self._inflight.pop(cache_key, None)
         return outcome
+
+    async def _base_outcome(
+        self,
+        query: str,
+        limit_per_source: int,
+        names: list[str],
+    ) -> SearchOutcome:
+        """未增强的基础结果（oa=false 键），带自己的缓存与 singleflight。
+
+        OA 增强版本复用这里的结果：无论先请求 oa=true 还是 oa=false，14 个
+        上游都只打一遍。
+        """
+        base_key = self._cache_key(query, limit_per_source, names, False)
+        cached = SEARCH_CACHE.get(base_key)
+        if cached is not None:
+            results, src_stats, elapsed_ms, _ = cached
+            return SearchOutcome(
+                query=query, results=results, sources=list(src_stats),
+                elapsed_ms=elapsed_ms,
+            )
+
+        task = self._inflight.get(base_key)
+        if task is None:
+            task = asyncio.create_task(
+                self._search_uncached(
+                    base_key, query, limit_per_source, names, False
+                ),
+                name="search:" + base_key,
+            )
+            self._inflight[base_key] = task
+        res = await asyncio.shield(task)
+        return copy.deepcopy(res)
 
     async def _search_uncached(
         self,
@@ -261,32 +304,61 @@ class Aggregator:
         query: str,
         limit_per_source: int,
         names: list[str],
+        enrich_oa: bool = False,
     ) -> SearchOutcome:
         """真正的全量扇出（singleflight 的飞行任务本体）。
 
         inflight 表项由本任务结束时自行清理：创建方中途取消不影响其他
         等待者，任务继续跑完并写缓存。
+
+        enrich_oa=True 时先取基础结果（自身也走缓存/singleflight），再补
+        Unpaywall 标注；增强后的结果写进带 oa=true 的键，重复的
+        `/api/search?oa=true` 才不会每次都重新查一遍 DOI。
         """
         try:
             t0 = time.perf_counter()
-            # 共享任务和缓存只包含实际查询源；未知/跳过源由各请求自行构造。
-            outcome = SearchOutcome(query=query)
-            all_records: list[PaperRecord] = []
-            if names:
-                async with _FANOUT_SEM:
-                    client = get_shared_client()
-                    tasks = [
-                        self._run_one(client, REGISTRY[n], query, limit_per_source)
-                        for n in names
-                    ]
-                    for res in await asyncio.gather(*tasks):
-                        outcome.sources.append(res[0])
-                        all_records.extend(res[1])
+            if enrich_oa:
+                outcome = await self._base_outcome(
+                    query, limit_per_source, names
+                )
+            else:
+                # 共享任务和缓存只包含实际查询源；未知/跳过源由各请求自行构造。
+                outcome = SearchOutcome(query=query)
+                all_records: list[PaperRecord] = []
+                if names:
+                    async with _FANOUT_SEM:
+                        client = get_shared_client()
+                        tasks = [
+                            self._run_one(
+                                client, REGISTRY[n], query, limit_per_source
+                            )
+                            for n in names
+                        ]
+                        for res in await asyncio.gather(*tasks):
+                            outcome.sources.append(res[0])
+                            all_records.extend(res[1])
+                outcome.results = rank_results(merge(all_records))
 
-            outcome.results = rank_results(merge(all_records))
+            if enrich_oa and outcome.results:
+                from .enrich import OaEnricher, apply_enrichment
+
+                info = await OaEnricher().enrich(
+                    [m.record for m in outcome.results]
+                )
+                if info:
+                    outcome.enriched = apply_enrichment(outcome.results, info)
+                    # OA 状态可能从 unknown 变成 open，重排保持顺序一致
+                    outcome.results = rank_results(outcome.results)
+
             outcome.elapsed_ms = int((time.perf_counter() - t0) * 1000)
             SEARCH_CACHE.set(
-                cache_key, (outcome.results, list(outcome.sources), outcome.elapsed_ms)
+                cache_key,
+                (
+                    outcome.results,
+                    list(outcome.sources),
+                    outcome.elapsed_ms,
+                    outcome.enriched,
+                ),
             )
             return outcome
         finally:
@@ -310,12 +382,12 @@ class Aggregator:
 
         # 缓存命中：直接把上次的最终结果当 done 事件推出（含各源统计），
         # elapsed_ms 沿用原始检索耗时，保持状态栏数字有意义。
-        cache_key = TTLCache.make_key(
-            query, limit_per_source, ",".join(names), bool(enrich_oa)
+        cache_key = self._cache_key(
+            query, limit_per_source, names, enrich_oa
         )
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
-            results, src_stats, elapsed_ms = cached
+            results, src_stats, elapsed_ms, enriched = cached
             src_stats = [
                 SourceResult(name=n, label=n, ok=False, error="未知数据源")
                 for n in unknown
@@ -332,7 +404,7 @@ class Aggregator:
                 "data": {
                     "query": query,
                     "total": len(results),
-                    "enriched": 0,
+                    "enriched": enriched,
                     "elapsed_ms": elapsed_ms,
                     "cached": True,
                     "results": [m.to_dict() for m in results],
@@ -449,7 +521,7 @@ class Aggregator:
         final = merger.ranked()
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         SEARCH_CACHE.set(
-            cache_key, (final, list(queried_stats), elapsed_ms)
+            cache_key, (final, list(queried_stats), elapsed_ms, 0)
         )
         yield {
             "event": "done",
@@ -480,7 +552,8 @@ class Aggregator:
                 enriched = apply_enrichment(snapshot, info)
             # 增强后的结果覆盖缓存，使后续命中缓存的查询也带 OA 标注
             SEARCH_CACHE.set(
-                cache_key, (snapshot, list(queried_stats), elapsed_ms)
+                cache_key,
+                (snapshot, list(queried_stats), elapsed_ms, enriched),
             )
             yield {
                 "event": "oa",

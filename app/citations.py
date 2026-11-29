@@ -28,8 +28,14 @@ logger = logging.getLogger(__name__)
 API = "https://api.openalex.org/works"
 # 与 connectors / Unpaywall 增强同一来源：读 METADATA_EMAIL env，
 # 未配置时回退项目占位邮箱（base.metadata_email）。
+# 刻意不在 import 期固化：测试、嵌入式调用或运维在进程启动后设置环境变量时，
+# 固化值仍会把占位邮箱发给上游（且 /api/health 会显示「已配置」，二者矛盾）。
 
-MAILTO = metadata_email()
+
+def _mailto() -> str:
+    """每次请求现取，保证与 /api/health 的判定同一时刻一致。"""
+    return metadata_email()
+
 
 # 批量取详情时每次最多塞多少个 id
 BATCH_SIZE = 50
@@ -93,7 +99,7 @@ class CitationClient:
         self.timeout = timeout
 
     async def _get(self, client: httpx.AsyncClient, url: str, params: dict):
-        query = {**params, "mailto": MAILTO}
+        query = {**params, "mailto": _mailto()}
         key = openalex_api_key()
         if key:
             query["api_key"] = key

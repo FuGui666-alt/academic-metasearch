@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from difflib import SequenceMatcher
 
@@ -26,6 +27,18 @@ SOURCE_PRIORITY = [
 
 # 模糊合并阈值：低于此相似度不合并
 FUZZY_THRESHOLD = 0.92
+
+# 通用标题：不同论文共用同一标题（Editorial / Preface / Introduction…），
+# 靠标题无法区分身份，必须再核对首作者姓。否则同年的两篇「Editorial」
+# 会被合成一条（实测 4 组全部误合并，合并后只剩先到那篇的期刊名）。
+_GENERIC_TITLE = re.compile(
+    r"^(?:editorial|guest editorial|preface|foreword|introduction|"
+    r"erratum|corrigendum|retraction|retraction note|expression of concern|"
+    r"index|table of contents|front matter|cover|masthead|contents|"
+    r"editorial board|in this issue|from the editor)\b"
+)
+# 短标题同样容易撞车（"Data Analysis"、"Review"），一并纳入作者核对
+_SHORT_TITLE_CHARS = 40
 
 
 def _priority(source: str) -> int:
@@ -121,6 +134,16 @@ def _combine(group: list[PaperRecord]) -> MergedRecord:
     return MergedRecord(record=primary, sources=sources, all_ids=all_ids)
 
 
+def _needs_author_guard(title: str) -> bool:
+    """该标题是否必须核对首作者才能判定同一篇。"""
+    return len(title) <= _SHORT_TITLE_CHARS or bool(_GENERIC_TITLE.match(title))
+
+
+def _surname_key(name: str) -> str:
+    """姓氏比较键：去空格、统一小写，避免「张 三」与「张三」被当成两个人。"""
+    return "".join(name.split()).lower()
+
+
 def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
     """二级模糊去重：标题高度相似且年份兼容的合并。
 
@@ -169,16 +192,22 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
                     nearest = min(abs(years[j] - y) for y in group_years)
                     if nearest > 1:
                         continue
-                    # 年份不同时要求首作者姓一致，避免把「Annual report」
-                    # 这类逐年连载的不同论文串成一条。
-                    if years[j] != group_years[0]:
-                        other_surname = first_author_surname(other.record.authors)
-                        if (
-                            anchor_surname
-                            and other_surname
-                            and anchor_surname != other_surname
-                        ):
-                            continue
+                # 作者护栏：年份不同时核对首作者，避免把「Annual report」
+                # 这类逐年连载串成一条；通用/短标题无论年份是否相同都要核对，
+                # 否则同年两篇不同作者的「Editorial」会被误合并。
+                other_surname = first_author_surname(other.record.authors)
+                year_differs = bool(group_years) and years[j] != group_years[0]
+                if (
+                    anchor_surname
+                    and other_surname
+                    and (
+                        year_differs
+                        or _needs_author_guard(titles[i])
+                        or _needs_author_guard(titles[j])
+                    )
+                    and _surname_key(anchor_surname) != _surname_key(other_surname)
+                ):
+                    continue
                 if not _titles_match(titles[i], titles[j]):
                     continue
                 used[j] = True

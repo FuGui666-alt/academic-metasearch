@@ -147,24 +147,16 @@ async def api_search(
 
     src_list = [s.strip() for s in sources.split(",") if s.strip()] if sources is not None else None
 
-    outcome = await aggregator.search(query, limit_per_source=limit, sources=src_list)
-
-    enriched = 0
-    if oa and outcome.results:
-        from .enrich import OaEnricher, apply_enrichment
-        info = await OaEnricher().enrich([m.record for m in outcome.results])
-        if info:
-            enriched = apply_enrichment(outcome.results, info)
-            # OA 增强可能把状态改成 open，需要重新排序以保持一致
-            from .merger import rank_results
-            outcome.results = rank_results(outcome.results)
+    outcome = await aggregator.search(
+        query, limit_per_source=limit, sources=src_list, enrich_oa=oa
+    )
 
     return JSONResponse(
         {
             "query": outcome.query,
             "elapsed_ms": outcome.elapsed_ms,
             "total": len(outcome.results),
-            "enriched": enriched,
+            "enriched": outcome.enriched,
             "sources": [
                 {
                     "name": s.name,

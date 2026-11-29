@@ -10,6 +10,13 @@ from typing import Any
 # 又能挡掉 20245 这类明显脏数据。
 _MAX_PLAUSIBLE_YEAR = date.today().year + 5
 
+# 字段长度上限：上游属于不可信输入，超长标题会让模糊匹配（difflib）
+# 的成对比较成本按字符数放大，超长摘要则直接撑大响应体。
+# 真实论文标题极少超过 500 字符，这里留 4 倍余量；摘要上限与题录模块的
+# 单字段边界（64 KiB）保持一致，避免两处限制互相打架。
+MAX_TITLE_CHARS = 2000
+MAX_ABSTRACT_CHARS = 65536
+
 
 class EntityType(str, Enum):
     PAPER = "paper"
@@ -54,6 +61,18 @@ class PaperRecord:
         if self.doi:
             from .normalize import normalize_doi
             self.doi = normalize_doi(self.doi)
+
+        # 标题必须可参与字符串运算（归一化/相似度比较），且长度有界。
+        # 上游偶尔把 title 写成数字、dict 或超长串；不收敛会在 merge 阶段
+        # 抛 TypeError，或让单次模糊比较的耗时按长度平方级放大。
+        if not isinstance(self.title, str):
+            self.title = "" if self.title is None else str(self.title)
+        if len(self.title) > MAX_TITLE_CHARS:
+            self.title = self.title[:MAX_TITLE_CHARS]
+        if self.abstract is not None and not isinstance(self.abstract, str):
+            self.abstract = str(self.abstract)
+        if isinstance(self.abstract, str) and len(self.abstract) > MAX_ABSTRACT_CHARS:
+            self.abstract = self.abstract[:MAX_ABSTRACT_CHARS]
 
         # 轻量运行时校验：上游 connector 返回异常类型时归一化为安全值，
         # 防止排序/合并阶段 TypeError。

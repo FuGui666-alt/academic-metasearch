@@ -81,7 +81,9 @@ def first_author_surname(authors: list[str]) -> str:
         if family:
             return family.lower()
     if all("\u4e00" <= ch <= "\u9fff" for ch in name if ch.isalpha()) and name:
-        return name[:2]
+        # 中文名取前两个汉字：先把空格去掉，「张 三」与「张三」必须得到同一个姓。
+        han = "".join(ch for ch in name if ch.isalpha())
+        return han[:2]
     parts = name.replace(",", " ").split()
     return parts[-1].lower() if parts else ""
 
