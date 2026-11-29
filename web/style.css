@@ -110,6 +110,7 @@ main { max-width: 980px; margin: 0 auto; padding: 0 20px 80px; }
 .status { font-size: 13px; color: var(--muted); }
 .status .ok { color: var(--accent-2); }
 .status .bad { color: var(--danger); }
+.status .skip { color: var(--muted); }
 .filters { display: flex; align-items: center; gap: 16px; font-size: 13px; color: var(--muted); }
 .filters label { display: flex; align-items: center; gap: 6px; }
 .filters select {

@@ -7,6 +7,8 @@
   - Unpaywall 按 DOI 单条查询，批量时用信号量限流（默认 4 并发）。
   - 只对「有 DOI 且当前 oa_status 不是 open」的结果查，避免浪费请求。
   - 整批共享一个总超时预算（默认 8s），超时就放弃未完成的，已拿到的照常返回。
+  - 复用应用级共享 httpx 连接池（与 connectors / citations 同一池），
+    不在这里单独新建/关闭客户端；生命周期由 FastAPI / MCP lifespan 管理。
   - 任何失败都静默降级：标注 oa_status=unknown，不影响主检索。
   - 必须带真实邮箱；未配置时用 UA 里的占位邮箱。
 """
@@ -16,12 +18,18 @@ import asyncio
 import logging
 import os
 import time
+from urllib.parse import quote
 
 import httpx
 
 logger = logging.getLogger(__name__)
 
 API = "https://api.unpaywall.org/v2"
+
+
+def _doi_path(doi: str) -> str:
+    """把 DOI 安全地放进 URL path：保留 '/'，编码 '?'、'#' 等保留字符。"""
+    return quote(doi, safe="/")
 
 
 def _email() -> str:
@@ -102,58 +110,58 @@ class OaEnricher:
         results: dict[str, dict] = {}
         deadline = time.monotonic() + self.budget_seconds
 
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(self.per_request_timeout, connect=4.0),
-            follow_redirects=True,
-        ) as client:
+        from .connectors.base import get_shared_client
 
-            async def one(doi: str):
+        client = get_shared_client()
+
+        async def one(doi: str):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            async with sem:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return
-                async with sem:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                try:
+                    r = await asyncio.wait_for(
+                        client.get(
+                            f"{API}/{_doi_path(doi)}",
+                            params={"email": _email()},
+                        ),
+                        timeout=min(self.per_request_timeout, remaining),
+                    )
+                    if r.status_code != 200:
+                        logger.debug("Unpaywall %s: HTTP %d", doi, r.status_code)
                         return
-                    try:
-                        r = await asyncio.wait_for(
-                            client.get(
-                                f"{API}/{doi}",
-                                params={"email": _email()},
-                            ),
-                            timeout=min(self.per_request_timeout, remaining),
-                        )
-                        if r.status_code != 200:
-                            logger.debug("Unpaywall %s: HTTP %d", doi, r.status_code)
-                            return
-                        results[doi] = _parse_oa_response(r.json())
-                    except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as e:
-                        logger.debug("Unpaywall %s 失败: %s", doi, type(e).__name__)
-                        return
+                    results[doi] = _parse_oa_response(r.json())
+                except (httpx.HTTPError, TimeoutError, ValueError, TypeError) as e:
+                    logger.debug("Unpaywall %s 失败: %s", doi, type(e).__name__)
+                    return
 
-            await asyncio.gather(*[one(d) for d in targets])
+        await asyncio.gather(*[one(d) for d in targets])
 
         return results
 
     async def enrich_lookup(self, doi: str) -> dict | None:
         """查单个 DOI 的开放获取信息（详情页/调试用）。"""
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(self.per_request_timeout, connect=4.0),
-            follow_redirects=True,
-        ) as client:
-            try:
-                r = await client.get(f"{API}/{doi}", params={"email": _email()})
-                if r.status_code != 200:
-                    logger.debug("Unpaywall lookup %s: HTTP %d", doi, r.status_code)
-                    return None
-                data = r.json()
-                info = _parse_oa_response(data)
-                # 保留 lookup 独有的元数据，不改变已有输出字段。
-                info.update(title=data.get("title"), publisher=data.get("publisher"))
-                return info
-            except (httpx.HTTPError, ValueError, TypeError) as e:
-                logger.debug("Unpaywall lookup %s 失败: %s", doi, type(e).__name__)
+        from .connectors.base import get_shared_client
+
+        client = get_shared_client()
+        try:
+            r = await client.get(
+                f"{API}/{_doi_path(doi)}", params={"email": _email()}
+            )
+            if r.status_code != 200:
+                logger.debug("Unpaywall lookup %s: HTTP %d", doi, r.status_code)
                 return None
+            data = r.json()
+            info = _parse_oa_response(data)
+            # 保留 lookup 独有的元数据，不改变已有输出字段。
+            info.update(title=data.get("title"), publisher=data.get("publisher"))
+            return info
+        except (httpx.HTTPError, ValueError, TypeError) as e:
+            logger.debug("Unpaywall lookup %s 失败: %s", doi, type(e).__name__)
+            return None
 
 
 def apply_enrichment(merged_records: list, enrichment: dict[str, dict]) -> int:

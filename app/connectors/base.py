@@ -34,13 +34,22 @@ def metadata_email() -> str:
     )
 
 
+def openalex_api_key() -> str:
+    """可选 OpenAlex API key（env: OPENALEX_API_KEY）。
+
+    OpenAlex 支持匿名调用，但有日/秒级额度；配置 key 后额度更高。
+    未配置时返回空串，所有调用保持原行为，不带 api_key 参数。
+    """
+    return os.environ.get("OPENALEX_API_KEY", "").strip()
+
+
 def user_agent() -> str:
     """构造 UA：mailto 部分动态取 metadata_email()，env 改动对新连接生效。
 
     站点标识默认不出现在 UA 里；自部署时可通过 METASEARCH_SITE
     环境变量注入自己的主页地址（礼貌池惯例是「项目页 + 联系邮箱」）。
     """
-    ua = "AcademicMetasearch/0.1"
+    ua = "AcademicMetasearch/0.1.1"
     site = os.environ.get("METASEARCH_SITE", "").strip()
     if site:
         ua += f" ({site})"

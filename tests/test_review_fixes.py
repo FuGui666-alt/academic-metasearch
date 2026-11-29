@@ -259,7 +259,11 @@ VALID_OA = {
 
 @pytest.fixture
 def oa_transport(monkeypatch):
-    """Use real httpx parsing over an in-memory transport, never the network."""
+    """Use real httpx parsing over an in-memory transport, never the network.
+
+    enrich 现在复用应用级共享客户端，因此这里把 base.get_shared_client
+    指到一个 MockTransport 客户端，并断言 enrich 不关闭这个共享客户端。
+    """
     clients = []
     responses = {}
     client_class = httpx.AsyncClient
@@ -279,8 +283,12 @@ def oa_transport(monkeypatch):
             super().__init__(*args, transport=httpx.MockTransport(handler), **kwargs)
             clients.append(self)
 
-    monkeypatch.setattr("app.enrich.httpx.AsyncClient", MockClient)
-    return responses, clients
+    client = MockClient(timeout=httpx.Timeout(6.0, connect=4.0), follow_redirects=True)
+    monkeypatch.setattr("app.connectors.base.get_shared_client", lambda: client)
+    try:
+        yield responses, clients
+    finally:
+        asyncio.run(client.aclose())
 
 
 @pytest.mark.parametrize("payload", INVALID_OA_RESPONSES)
@@ -305,7 +313,8 @@ def test_a05_bad_oa_response_isolated_in_batch_and_lookup(oa_transport, payload)
         assert lookup["publisher"] == "Example publisher"
         assert lookup["in_doaj"] is True
         assert all(r.oa_status == "unknown" for r in records)
-        assert all(client.is_closed for client in clients)
+        # 共享客户端由应用生命周期管理，enrich 不得自行关闭它。
+        assert clients and not clients[0].is_closed
 
     asyncio.run(run())
 
@@ -351,7 +360,8 @@ def test_a05_optional_oa_failure_preserves_search_results(
     assert data["total"] == 1
     assert data["results"][0]["title"] == "library"
     assert data["results"][0]["oa_status"] == "unknown"
-    assert all(client.is_closed for client in clients)
+    # enrich 复用共享池，失败路径也不关闭它。
+    assert clients and not clients[0].is_closed
 
 
 @pytest.mark.parametrize("payload", [
@@ -385,7 +395,8 @@ def test_a05_cancellation_is_not_swallowed(oa_transport):
             ])
         with pytest.raises(asyncio.CancelledError):
             await OaEnricher().enrich_lookup("10.1000/cancel")
-        assert all(client.is_closed for client in clients)
+        # 取消不能顺手关闭共享连接池（否则下一次检索会重建/报 closed）。
+        assert clients and not clients[0].is_closed
 
     asyncio.run(run())
 

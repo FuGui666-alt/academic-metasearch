@@ -37,8 +37,8 @@ from .models import MergedRecord, PaperRecord
 #   - OpenReview 的 /notes/search 是全文搜索，混入审稿意见，且以英文
 #     会议论文为主，中文查询命中质量差（实测返回 "Metamorphic testing
 #     as a test case selection strategy"）。
-# 用户显式指定 sources 时完全遵从，不受此规则影响；跳过的源以失败态
-# 出现在 SSE source 事件里，前端状态栏可见原因，不做静默排除。
+# 用户显式指定 sources 时完全遵从，不受此规则影响；跳过的源以
+# skipped=True 出现在 source 事件里，前端单独展示原因，不算失败。
 SKIP_FOR_CJK = ("europepmc", "openreview")
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -57,6 +57,8 @@ class SourceResult:
     count: int = 0
     elapsed_ms: int = 0
     error: str | None = None
+    # 中文查询下按规则主动跳过（不是失败）。前端单独展示，不计入失败数。
+    skipped: bool = False
 
 
 @dataclass
@@ -206,6 +208,7 @@ class Aggregator:
                 SourceResult(
                     name=n, label=REGISTRY[n].label, ok=False, count=0,
                     elapsed_ms=0, error="中文查询已跳过（相关度低）",
+                    skipped=True,
                 )
             )
 
@@ -313,6 +316,7 @@ class Aggregator:
                 SourceResult(
                     name=n, label=REGISTRY[n].label, ok=False, count=0,
                     elapsed_ms=0, error="中文查询已跳过（相关度低）",
+                    skipped=True,
                 )
                 for n in skipped
             ] + src_stats
@@ -328,7 +332,7 @@ class Aggregator:
                     "sources": [
                         {"name": s.name, "label": s.label, "ok": s.ok,
                          "count": s.count, "elapsed_ms": s.elapsed_ms,
-                         "error": s.error}
+                         "error": s.error, "skipped": s.skipped}
                         for s in src_stats
                     ],
                 },
@@ -353,10 +357,10 @@ class Aggregator:
             yield {
                 "event": "source",
                 "data": {"name": n, "label": n, "ok": False, "count": 0,
-                         "elapsed_ms": 0, "error": "未知数据源"},
+                         "elapsed_ms": 0, "error": "未知数据源", "skipped": False},
             }
 
-        # 中文查询跳过的源：以失败态推送，前端状态栏显示原因（不静默）
+        # 中文查询跳过的源：单独标记 skipped，前端不计入失败（不静默）
         for n in skipped:
             yield {
                 "event": "source",
@@ -364,6 +368,7 @@ class Aggregator:
                     "name": n, "label": REGISTRY[n].label, "ok": False,
                     "count": 0, "elapsed_ms": 0,
                     "error": "中文查询已跳过（相关度低）",
+                    "skipped": True,
                 },
             }
 
@@ -379,6 +384,7 @@ class Aggregator:
                 SourceResult(
                     name=n, label=REGISTRY[n].label, ok=False, count=0,
                     elapsed_ms=0, error="中文查询已跳过（相关度低）",
+                    skipped=True,
                 )
             )
 
@@ -403,7 +409,7 @@ class Aggregator:
                         yield {"event": "source", "data": {
                             "name": stat.name, "label": stat.label, "ok": stat.ok,
                             "count": stat.count, "elapsed_ms": stat.elapsed_ms,
-                            "error": stat.error,
+                            "error": stat.error, "skipped": stat.skipped,
                         }}
 
                         if records:
@@ -449,7 +455,8 @@ class Aggregator:
                 "results": [m.to_dict() for m in final],
                 "sources": [
                     {"name": s.name, "label": s.label, "ok": s.ok,
-                     "count": s.count, "elapsed_ms": s.elapsed_ms, "error": s.error}
+                     "count": s.count, "elapsed_ms": s.elapsed_ms,
+                     "error": s.error, "skipped": s.skipped}
                     for s in source_stats
                 ],
             },

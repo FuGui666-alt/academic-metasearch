@@ -79,11 +79,16 @@ async def metasearch(
     if not query:
         return {"error": "检索词不能为空"}
     query = query[:300]
+    try:
+        limit_n = int(limit)
+    except (TypeError, ValueError):
+        return {"error": "limit 必须是 1~50 的整数"}
+    limit_n = max(1, min(limit_n, 50))
 
     agg = Aggregator(timeout=15.0)
     outcome = await agg.search(
         query,
-        limit_per_source=max(1, min(int(limit), 50)),
+        limit_per_source=limit_n,
         sources=_clean_srcs(sources),
     )
 
@@ -106,6 +111,7 @@ async def metasearch(
             {
                 "name": s.name, "ok": s.ok, "count": s.count,
                 "elapsed_ms": s.elapsed_ms, "error": s.error,
+                "skipped": s.skipped,
             }
             for s in outcome.sources
         ],

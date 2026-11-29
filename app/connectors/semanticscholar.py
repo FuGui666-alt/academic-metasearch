@@ -55,24 +55,48 @@ class SemanticScholarConnector(BaseConnector):
             if r.status_code == 429:
                 raise RateLimitedError("Semantic Scholar 限流（未配置 S2_API_KEY 时常见）")
         r.raise_for_status()
-        items = (r.json() or {}).get("data") or []
+        data = r.json()
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            items = []
 
         out: list[PaperRecord] = []
         for i, w in enumerate(items, start=1):
-            title = (w.get("title") or "").strip()
+            if not isinstance(w, dict):
+                continue
+            raw_title = w.get("title")
+            title = raw_title.strip() if isinstance(raw_title, str) else ""
             if not title:
                 continue
 
-            authors = [a.get("name", "") for a in (w.get("authors") or [])]
-            authors = [a for a in authors if a]
+            raw_authors = w.get("authors") or []
+            if not isinstance(raw_authors, list):
+                raw_authors = []
+            authors = [
+                a.get("name", "")
+                for a in raw_authors
+                if isinstance(a, dict)
+            ]
+            authors = [a for a in authors if isinstance(a, str) and a]
 
             ext = w.get("externalIds") or {}
-            doi = ext.get("DOI")
+            doi = ext.get("DOI") if isinstance(ext, dict) else None
+            doi = doi if isinstance(doi, str) else None
 
-            oa_pdf = (w.get("openAccessPdf") or {}).get("url")
+            oa = w.get("openAccessPdf") or {}
+            oa_pdf = oa.get("url") if isinstance(oa, dict) else None
+            oa_pdf = oa_pdf if isinstance(oa_pdf, str) else None
             oa_status = OaStatus.OPEN if oa_pdf else OaStatus.UNKNOWN
 
-            pid = w.get("paperId") or ""
+            pid = w.get("paperId")
+            pid = pid if isinstance(pid, str) else ""
+            venue = w.get("venue")
+            venue = venue if isinstance(venue, str) else None
+            abstract = w.get("abstract")
+            abstract = abstract if isinstance(abstract, str) else None
+
+            raw_fields = w.get("fieldsOfStudy") or []
+            keywords = [k for k in raw_fields if isinstance(k, str)][:8] if isinstance(raw_fields, list) else []
 
             out.append(
                 PaperRecord(
@@ -82,9 +106,9 @@ class SemanticScholarConnector(BaseConnector):
                     authors=authors,
                     year=w.get("year"),
                     doi=f"https://doi.org/{doi}" if doi else None,
-                    venue=w.get("venue") or None,
-                    abstract=w.get("abstract"),
-                    keywords=(w.get("fieldsOfStudy") or [])[:8],
+                    venue=venue,
+                    abstract=abstract,
+                    keywords=keywords,
                     type=EntityType.PAPER.value,
                     oa_status=oa_status.value,
                     fulltext_url=oa_pdf,

@@ -48,7 +48,7 @@ function setup() {
   url.revokeObjectURL = () => {};
   const context = {
     document, location: { search: '' }, TextEncoder, TextDecoder, URLSearchParams, URL: url,
-    Blob, performance, console, setTimeout: cb => cb(),
+    AbortController, Blob, performance, console, setTimeout: cb => cb(),
     fetch: async (path, options) => {
       calls.push({ path, options });
       if (path === '/api/sources') return { json: async () => ({ sources: [{ name: 'hal', label: 'HAL' }] }) };
@@ -117,4 +117,45 @@ test('SSE search locks import/export and later releases controls', async () => {
   assert.equal(s.calls.length, count);
   finish({ done: true }); await new Promise(resolve => setImmediate(resolve));
   assert.equal(s.ids.bibliographyImport.disabled, false); assert.equal(s.ids.submitBtn.disabled, false);
+});
+
+test('done unlocks controls before the OA stream ends and skipped is not a failure', async () => {
+  const s = setup(); await new Promise(resolve => setImmediate(resolve));
+  const done = {
+    query: '图书馆', total: 0, enriched: 0, elapsed_ms: 12, cached: false, results: [],
+    sources: [{ name: 'europepmc', label: 'Europe PMC', ok: false,
+      error: '中文查询已跳过（相关度低）', skipped: true }],
+  };
+  let release;
+  s.stream(() => {
+    if (!done.sent) {
+      done.sent = true;
+      return Promise.resolve({
+        value: new TextEncoder().encode('event: done\ndata: ' + JSON.stringify(done) + '\n\n'),
+        done: false,
+      });
+    }
+    return new Promise(resolve => { release = () => resolve({ done: true }); });
+  });
+  s.ids.q.value = '图书馆';
+  await s.ids.searchForm.fire('submit');
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  // 结果已可见，OA 增强还挂起时按钮应已解锁。
+  assert.equal(s.ids.submitBtn.disabled, false);
+  assert.equal(s.ids.bibliographyImport.disabled, false);
+  assert.match(s.ids.status.innerHTML, /已跳过/);
+  assert.doesNotMatch(s.ids.status.innerHTML, /失败/);
+  release(); await new Promise(resolve => setImmediate(resolve));
+});
+
+test('all sources off sends an empty sources list, never the __none__ sentinel', async () => {
+  const s = setup(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(s.ids.sourcesBar.children.length, 1);
+  await s.ids.sourcesBar.children[0].fire('click');   // 关掉唯一数据源
+  s.ids.q.value = 'library';
+  await s.ids.searchForm.fire('submit');
+  const path = s.calls.find(c => c.path.startsWith('/api/search/stream')).path;
+  assert.match(path, /(?:^|&)sources=(?:&|$)/);
+  assert.doesNotMatch(path, /__none__/);
 });

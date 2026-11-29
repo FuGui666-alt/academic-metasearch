@@ -19,6 +19,9 @@
   let disabledSources = new Set();
   let loading = false;
   let bibliographyBusy = false;
+  // 同一时刻只允许一个检索流；新检索会中止旧流，避免两个流并发改写结果。
+  let searchSeq = 0;
+  let activeSearch = null;
   const bibliographyFile = $("bibliographyFile");
   const bibliographyText = $("bibliographyText");
   const bibliographyStatus = $("bibliographyStatus");
@@ -49,7 +52,7 @@
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${response.status}`);
     return data;
   }
@@ -184,6 +187,11 @@
     const q = (query || qInput.value).trim();
     if (!q) return;
 
+    const runId = ++searchSeq;
+    if (activeSearch) activeSearch.abort();
+    const controller = new AbortController();
+    activeSearch = controller;
+
     loading = true;
     updateBibliographyControls();
     hero.classList.add("shrink");
@@ -198,18 +206,20 @@
     const enabledNames = [...document.querySelectorAll(".chip.on")]
       .map((c) => c.dataset.source)
       .filter(Boolean);
-    if (enabledNames.length) {
+    const chipCount = sourcesBar.children.length;
+    if (enabledNames.length && enabledNames.length < chipCount) {
       params.set("sources", enabledNames.join(","));
-    } else if (disabledSources.size) {
-      // 全部关闭时显式提交空白名单，不能把空列表解释成“检索全部”。
-      params.set("sources", "__none__");
+    } else if (!enabledNames.length && chipCount) {
+      // 全部关闭时提交显式空白名单；后端把空串解释成“不查任何源”。
+      // 不再发送 __none__ 哨兵，避免状态栏出现伪数据源。
+      params.set("sources", "");
     }
 
     const t0 = performance.now();
     let finished = false;
 
     try {
-      const res = await fetch(`/api/search/stream?${params}`);
+      const res = await fetch(`/api/search/stream?${params}`, { signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const reader = res.body.getReader();
@@ -226,23 +236,29 @@
         while ((idx = buf.indexOf("\n\n")) !== -1) {
           const block = buf.slice(0, idx);
           buf = buf.slice(idx + 2);
-          handleEvent(block, t0);
+          handleEvent(block, t0, runId);
         }
       }
       finished = true;
     } catch (e) {
+      if (e.name === "AbortError" || runId !== searchSeq) return;
       statusEl.innerHTML = `<span class="bad">检索失败：${escapeHtml(e.message)}</span>`;
       emptyEl.textContent = "请求出错，请检查网络或确认后端服务是否在运行。";
     } finally {
-      loading = false;
-      updateBibliographyControls();
-      if (!finished && !allResults.length) {
-        emptyEl.textContent = "没有找到结果，换个关键词试试。";
+      // 只有当前检索流才能收尾；被新检索中止的旧流不得覆盖新状态。
+      if (runId === searchSeq) {
+        activeSearch = null;
+        loading = false;
+        updateBibliographyControls();
+        if (!finished && !allResults.length) {
+          emptyEl.textContent = "没有找到结果，换个关键词试试。";
+        }
       }
     }
   }
 
-  function handleEvent(block, t0) {
+  function handleEvent(block, t0, runId) {
+    if (runId !== searchSeq) return;
     let event = "message";
     let data = null;
     for (const line of block.split("\n")) {
@@ -277,6 +293,12 @@
       liveSources = data.sources || liveSources;
       renderStatus(data);
       renderResults();
+      // 结果已在 done 到达时可见，先解锁检索/导入导出；OA 增强仍可继续
+      // 在后台补标签，不应把界面锁到 oa 事件结束。
+      if (loading) {
+        loading = false;
+        updateBibliographyControls();
+      }
       if (!allResults.length) {
         emptyEl.textContent = "没有找到结果，换个关键词试试。";
       }
@@ -287,20 +309,27 @@
 
   function renderLiveStatus(t0) {
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
-    const okCount = liveSources.filter((s) => s.ok).length;
+    const counted = liveSources.filter((s) => !s.skipped);
+    const okCount = counted.filter((s) => s.ok).length;
     const got = allResults.length;
     statusEl.innerHTML =
       `<span class="spinner"></span>已返回 <b>${got}</b> 条 · ` +
-      `<span class="ok">${okCount}/${liveSources.length}</span> 源完成 · ${secs}s`;
+      `<span class="ok">${okCount}/${counted.length}</span> 源完成 · ${secs}s`;
   }
 
   function renderStatus(data) {
     const parts = [];
-    const okCount = (data.sources || []).filter((s) => s.ok).length;
-    const total = (data.sources || []).length;
-    parts.push(`<span class="ok">${okCount}/${total}</span> 个数据源成功`);
+    const sources = data.sources || [];
+    const skipped = sources.filter((s) => s.skipped);
+    const counted = sources.filter((s) => !s.skipped);
+    const okCount = counted.filter((s) => s.ok).length;
+    parts.push(`<span class="ok">${okCount}/${counted.length}</span> 个数据源成功`);
     parts.push(`共 <b>${data.total}</b> 条 · 耗时 ${(data.elapsed_ms / 1000).toFixed(2)}s`);
-    const failed = (data.sources || []).filter((s) => !s.ok);
+    if (skipped.length) {
+      const names = skipped.map((s) => `${s.label}(${s.error || "已跳过"})`).join("、");
+      parts.push(`<span class="skip">已跳过：${escapeHtml(names)}</span>`);
+    }
+    const failed = counted.filter((s) => !s.ok);
     if (failed.length) {
       const names = failed.map((s) => `${s.label}(${s.error || "失败"})`).join("、");
       parts.push(`<span class="bad">失败：${escapeHtml(names)}</span>`);

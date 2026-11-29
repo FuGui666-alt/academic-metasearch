@@ -26,7 +26,10 @@ class DataCiteConnector(BaseConnector):
         }
         r = await self.client.get(API, params=params)
         r.raise_for_status()
-        items = ((r.json() or {}).get("data")) or []
+        data = r.json()
+        if not isinstance(data, dict):
+            data = {}
+        items = data.get("data") or []
 
         out: list[PaperRecord] = []
         for i, w in enumerate(items, start=1):
@@ -38,41 +41,67 @@ class DataCiteConnector(BaseConnector):
             titles = attr.get("titles") or []
             if not isinstance(titles, list):
                 titles = [titles]
-            title = (titles[0].get("title") if titles and isinstance(titles[0], dict) else "") or ""
-            title = title.strip()
+            raw_title = titles[0].get("title") if titles and isinstance(titles[0], dict) else ""
+            title = raw_title.strip() if isinstance(raw_title, str) else ""
             if not title:
                 continue
 
             creators = attr.get("creators") or []
+            if not isinstance(creators, list):
+                creators = []
             authors = []
             for c in creators:
+                if not isinstance(c, dict):
+                    continue
                 nm = c.get("name") or " ".join(
                     p for p in [c.get("givenName"), c.get("familyName")] if p
                 )
-                if nm:
+                if isinstance(nm, str) and nm.strip():
                     authors.append(nm.strip())
 
             year = attr.get("publicationYear")
 
             descs = attr.get("descriptions") or []
+            if not isinstance(descs, list):
+                descs = []
             abstract = None
             for d in descs:
+                if not isinstance(d, dict):
+                    continue
                 if d.get("descriptionType") == "Abstract":
-                    abstract = (d.get("description") or "").strip() or None
+                    desc = d.get("description")
+                    abstract = desc.strip() if isinstance(desc, str) and desc.strip() else None
                     break
 
-            subjects = [s.get("subject") for s in (attr.get("subjects") or [])
-                        if s.get("subject")]
+            raw_subjects = attr.get("subjects") or []
+            if not isinstance(raw_subjects, list):
+                raw_subjects = []
+            subjects = [s.get("subject") for s in raw_subjects
+                        if isinstance(s, dict) and isinstance(s.get("subject"), str)
+                        and s.get("subject")]
 
             url = attr.get("url")
+            url = url if isinstance(url, str) else None
             doi = attr.get("doi")
-            rights = (attr.get("rightsList") or [])
-            oa = OaStatus.OPEN if any(
-                "open" in (r.get("rightsUri") or "").lower()
-                or "creativecommons.org/licenses/" in (r.get("rightsUri") or "").lower()
-                or (r.get("rightsIdentifier") or "").lower().startswith(("cc-", "cc0"))
-                for r in rights
-            ) else OaStatus.UNKNOWN
+            doi = doi if isinstance(doi, str) else None
+            publisher = attr.get("publisher")
+            publisher = publisher if isinstance(publisher, str) else None
+            rights = attr.get("rightsList") or []
+            if not isinstance(rights, list):
+                rights = []
+            oa = OaStatus.UNKNOWN
+            for r in rights:
+                if not isinstance(r, dict):
+                    continue
+                uri = r.get("rightsUri")
+                uri = uri.lower() if isinstance(uri, str) else ""
+                ident = r.get("rightsIdentifier")
+                ident = ident.lower() if isinstance(ident, str) else ""
+                if ("open" in uri
+                        or "creativecommons.org/licenses/" in uri
+                        or ident.startswith(("cc-", "cc0"))):
+                    oa = OaStatus.OPEN
+                    break
 
             out.append(
                 PaperRecord(
@@ -82,7 +111,7 @@ class DataCiteConnector(BaseConnector):
                     authors=authors,
                     year=year,
                     doi=f"https://doi.org/{doi}" if doi else None,
-                    venue=(attr.get("publisher") or None),
+                    venue=publisher,
                     abstract=abstract,
                     keywords=subjects[:8],
                     type=EntityType.DATASET.value,

@@ -1,6 +1,7 @@
 """引文网络：向前追溯（本文引用了谁）与向后追溯（谁引用了本文）。
 
-数据全部来自 OpenAlex 官方 API，免费无 key。
+数据全部来自 OpenAlex 官方 API；支持匿名调用，额度有限，可通过
+OPENALEX_API_KEY 获得更高额度（可选）。
 
 两个方向的实现差异（实测）：
   - 被引（谁引用了本文）：`GET /works?filter=cites:W123` 一次拿到列表
@@ -14,10 +15,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from urllib.parse import quote
 
 import httpx
 
-from .connectors.base import get_shared_client, metadata_email
+from .connectors.base import get_shared_client, metadata_email, openalex_api_key
 from .normalize import normalize_doi
 
 logger = logging.getLogger(__name__)
@@ -37,24 +39,43 @@ _WORK_FIELDS = (
 
 
 def _has_title(work: dict) -> bool:
-    return bool(work.get("title") or work.get("display_name"))
+    return isinstance(work, dict) and bool(work.get("title") or work.get("display_name"))
 
 
 def _light(w: dict) -> dict:
     """把 OpenAlex work 压成引文列表需要的轻量结构。"""
-    loc = (w.get("primary_location") or {})
-    src = (loc.get("source") or {})
-    oa = (w.get("open_access") or {})
+    loc = w.get("primary_location") or {}
+    if not isinstance(loc, dict):
+        loc = {}
+    src = loc.get("source") or {}
+    if not isinstance(src, dict):
+        src = {}
+    oa = w.get("open_access") or {}
+    if not isinstance(oa, dict):
+        oa = {}
+    authorships = w.get("authorships")
+    if not isinstance(authorships, list):
+        authorships = []
     authors = [
         (a.get("author") or {}).get("display_name", "")
-        for a in (w.get("authorships") or [])
+        for a in authorships
+        if isinstance(a, dict) and isinstance(a.get("author"), dict)
     ]
+    authors = [a for a in authors if isinstance(a, str) and a]
+    raw_title = w.get("title") or w.get("display_name")
+    title = raw_title.strip() if isinstance(raw_title, str) else ""
+    wid = w.get("id")
+    wid = wid.rsplit("/", 1)[-1] if isinstance(wid, str) else ""
+    venue = src.get("display_name")
+    venue = venue if isinstance(venue, str) else None
+    year = w.get("publication_year")
+    year = year if isinstance(year, int) else None
     return {
-        "id": (w.get("id") or "").rsplit("/", 1)[-1],
-        "title": (w.get("title") or w.get("display_name") or "").strip(),
+        "id": wid,
+        "title": title,
         "doi": w.get("doi"),
-        "year": w.get("publication_year"),
-        "venue": src.get("display_name"),
+        "year": year,
+        "venue": venue,
         "authors": [a for a in authors if a][:6],
         "author_count": len([a for a in authors if a]),
         "cited_by": w.get("cited_by_count"),
@@ -71,7 +92,11 @@ class CitationClient:
         self.timeout = timeout
 
     async def _get(self, client: httpx.AsyncClient, url: str, params: dict):
-        r = await client.get(url, params={**params, "mailto": MAILTO})
+        query = {**params, "mailto": MAILTO}
+        key = openalex_api_key()
+        if key:
+            query["api_key"] = key
+        r = await client.get(url, params=query)
         r.raise_for_status()
         return r.json()
 
@@ -98,8 +123,12 @@ class CitationClient:
                 return None
         try:
             data = await self._get(
-                get_shared_client(), f"{API}/https://doi.org/{doi}", {"select": "id"}
+                get_shared_client(),
+                f"{API}/https://doi.org/{quote(doi, safe='/')}",
+                {"select": "id"},
             )
+            if not isinstance(data, dict):
+                return None
             return (data.get("id") or "").rsplit("/", 1)[-1] or None
         except (httpx.HTTPError, ValueError, TypeError):
             return None
@@ -116,7 +145,11 @@ class CitationClient:
                 "select": _WORK_FIELDS,
             },
         )
-        return [_light(w) for w in (data.get("results") or []) if _has_title(w)]
+        return [
+            _light(w)
+            for w in ((data.get("results") if isinstance(data, dict) else None) or [])
+            if _has_title(w)
+        ]
 
     async def referenced(self, work_id: str, limit: int = 25) -> list[dict]:
         """本文引用了谁（向前追溯，找奠基文献）。"""
@@ -126,6 +159,8 @@ class CitationClient:
             f"{API}/{work_id}",
             {"select": "id,title,referenced_works,referenced_works_count"},
         )
+        if not isinstance(meta, dict):
+            return []
         ref_ids = meta.get("referenced_works") or []
         if not ref_ids:
             return []
@@ -153,7 +188,11 @@ class CitationClient:
                 batch_errors += 1
                 logger.debug("OpenAlex referenced 批查询失败: %s", type(res).__name__)
                 continue
-            out.extend(_light(w) for w in (res.get("results") or []) if _has_title(w))
+            out.extend(
+                _light(w)
+                for w in ((res.get("results") if isinstance(res, dict) else None) or [])
+                if _has_title(w)
+            )
         if batch_errors:
             logger.info(
                 "OpenAlex referenced 部分批次失败: %d/%d", batch_errors, len(batches)

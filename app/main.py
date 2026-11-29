@@ -38,7 +38,7 @@ async def lifespan(_: FastAPI):
     await close_shared_client()
 
 
-app = FastAPI(title="学术元搜索", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="学术元搜索", version="0.1.1", lifespan=lifespan)
 app.include_router(bibliography_router)
 aggregator = Aggregator(timeout=15.0)
 
@@ -128,6 +128,7 @@ async def api_search(
                     "count": s.count,
                     "elapsed_ms": s.elapsed_ms,
                     "error": s.error,
+                    "skipped": s.skipped,
                 }
                 for s in outcome.sources
             ],

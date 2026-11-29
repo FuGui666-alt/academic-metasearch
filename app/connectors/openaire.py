@@ -111,10 +111,13 @@ class OpenAireConnector(BaseConnector):
 
             desc = _first(item, "description") or None
 
-            best_url = None
+            # OpenAIRE 的 <url> 可能是出版商落地页、作者主页或项目页，
+            # 且本接口不返回可靠的 OA 判定。按项目契约，oa_status=unknown
+            # 时不能把它标成 fulltext_url，否则前端会出现误导性的「全文」。
+            landing_url = None
             for u in _all(item, "url"):
                 if u.startswith("http"):
-                    best_url = u
+                    landing_url = u
                     break
 
             publisher = None
@@ -136,8 +139,8 @@ class OpenAireConnector(BaseConnector):
                     keywords=[],
                     type=EntityType.PAPER.value,
                     oa_status=OaStatus.UNKNOWN.value,
-                    fulltext_url=best_url,
-                    landing_url=best_url,
+                    fulltext_url=None,
+                    landing_url=landing_url,
                     score=self.normalize_score(i),
                     rank=i,
                 )

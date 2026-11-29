@@ -8,7 +8,7 @@
 
 | 数据源 | 覆盖 | 需要 key | 实测状态 |
 |--------|------|----------|----------|
-| OpenAlex | 论文、作者、机构（2.5 亿+ 实体） | 否 | ✅ 稳定 |
+| OpenAlex | 论文、作者、机构（2.5 亿+ 实体） | 可选 | ✅ 稳定 |
 | Crossref | DOI 元数据、出版社、引文 | 否 | ✅ 稳定 |
 | DataCite | **数据集 / 数据论文**（Zenodo、Dryad、figshare 等） | 否 | ✅ 稳定（偏慢） |
 | arXiv | 预印本，全文开放 | 否 | ✅ 稳定 |
@@ -29,7 +29,8 @@
 - **流式返回（SSE）**：哪个源先回来就先展示，首个结果通常 1~2s 内出现
 - **Unpaywall 开放获取标注**：自动判断每篇有无合法免费全文，并补全 PDF 链接
 - 多源并发检索，单源失败/超时不影响整体（超时按源可单独配置）
-- 两级去重：DOI 优先 → 归一标题+首作者+年份 → 标题模糊兜底（0.92 阈值）
+- 三级去重：DOI 优先 → 归一标题+首作者+年份 → 标题模糊兜底（0.92 阈值）
+- arXiv 查询按「词」做字面匹配（不解释 AND/OR/括号等 Lucene 语法），避免用户输入改变检索语义或触发 400
 - 流式场景下支持**增量去重**（后到的源能并入已有结果，来源标签自动累积）
 - 多源共现加成排序，结果标注来源标签
 - 类型过滤（论文/数据集）、开放获取过滤、按年份排序
@@ -52,6 +53,19 @@ $env:UNPAYWALL_EMAIL="your@email.com"
 # 或写进 .env 由启动脚本读取
 ```
 未配置时用占位邮箱，请求仍可工作但可能被限流。
+
+### OpenAlex 额度与可选 API key
+
+OpenAlex 支持匿名调用，但官方有日/秒级额度限制（额度政策可能调整，
+以官方文档为准）。如果检索频繁或接入多人使用，建议申请 API key：
+
+```powershell
+# Windows PowerShell（写入 .env.bat 时同样用 set 语法）
+$env:OPENALEX_API_KEY="your-key"
+```
+
+配置后 connector 与引文网络会自动带上 `api_key` 参数；不配置时行为不变。
+未配置 key 时请保留 `METADATA_EMAIL`，以便进入 OpenAlex 的 polite pool。
 
 ### 知网与知乎的边界
 
@@ -172,7 +186,8 @@ Path("references.bib").write_text(output["content"], encoding="utf-8")
 - **被引 · 谁引用了本文** → 找最新进展（关键词搜不到的新论文，因为未必用你搜的词）
 - **引用 · 本文引用了谁** → 找奠基文献（按被引数排序，高被引的多半是经典）
 
-数据全部来自 OpenAlex 官方 API，**免费无 key**。
+数据全部来自 OpenAlex 官方 API；支持匿名调用，额度有限，
+可通过 `OPENALEX_API_KEY` 提升额度（可选）。
 
 支持的标识符（后端自动解析）：
 
@@ -205,7 +220,7 @@ curl "http://127.0.0.1:8000/api/citations?id=10.2136/vzj2016.10.0105&limit=25"
 DSH 中注册：MCP 连接器 → stdio → command `python`，
 args 填 `mcp_server.py` 绝对路径，cwd 填项目目录。
 注册示例中的 `<PROJECT_ROOT>` 需在本机替换；不要将个人绝对路径提交到仓库。
-MCP 不读取 `.env.bat`，请在宿主环境中设置 `METADATA_EMAIL`（真实联系邮箱）和可选的 `S2_API_KEY`；不要把邮箱或密钥写入源码或提交记录。
+MCP 不读取 `.env.bat`，请在宿主环境中设置 `METADATA_EMAIL`（真实联系邮箱）、可选的 `S2_API_KEY` 和可选的 `OPENALEX_API_KEY`；不要把邮箱或密钥写入源码或提交记录。
 默认邮箱 `noreply@example.com` 仅为占位符，不保证上游 API 接受，尤其使用 Unpaywall 前应配置真实邮箱。
 浏览器版（启动.bat/exe）与 MCP 版可同时使用，互不影响。
 协议层自测：`python tools/mcp_e2e.py`。

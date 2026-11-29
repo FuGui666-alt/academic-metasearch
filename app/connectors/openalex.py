@@ -1,8 +1,12 @@
-"""OpenAlex connector —— 主力数据源，覆盖最广、免费无需 key。"""
+"""OpenAlex connector —— 主力数据源，覆盖最广。
+
+OpenAlex 支持匿名调用，但官方有日/秒级额度限制；配置
+OPENALEX_API_KEY 后可通过 api_key 参数获得更高额度（可选）。
+"""
 from __future__ import annotations
 
 from ..models import EntityType, OaStatus, PaperRecord
-from .base import BaseConnector, metadata_email, register
+from .base import BaseConnector, metadata_email, openalex_api_key, register
 
 API = "https://api.openalex.org/works"
 
@@ -20,46 +24,72 @@ class OpenAlexConnector(BaseConnector):
             "per-page": min(limit, 50),
             "mailto": metadata_email(),
         }
+        key = openalex_api_key()
+        if key:
+            params["api_key"] = key
         r = await self.client.get(API, params=params)
         r.raise_for_status()
         data = r.json()
+        if not isinstance(data, dict):
+            data = {}
 
         out: list[PaperRecord] = []
         for i, w in enumerate(data.get("results", []), start=1):
-            title = (w.get("title") or w.get("display_name") or "").strip()
+            if not isinstance(w, dict):
+                continue
+            raw_title = w.get("title") or w.get("display_name")
+            title = raw_title.strip() if isinstance(raw_title, str) else ""
             if not title:
                 continue
 
+            authorships = w.get("authorships")
+            if not isinstance(authorships, list):
+                authorships = []
             authors = [
                 (a.get("author") or {}).get("display_name", "")
-                for a in (w.get("authorships") or [])
+                for a in authorships
+                if isinstance(a, dict) and isinstance(a.get("author"), dict)
             ]
-            authors = [a for a in authors if a]
+            authors = [a for a in authors if isinstance(a, str) and a]
 
             venue = None
             loc = w.get("primary_location") or {}
-            src = loc.get("source") or {}
+            src = loc.get("source") if isinstance(loc, dict) else None
+            if not isinstance(src, dict):
+                src = {}
             if src.get("display_name"):
                 venue = src["display_name"]
 
             oa = w.get("open_access") or {}
+            if not isinstance(oa, dict):
+                oa = {}
             oa_url = oa.get("oa_url")
+            if not isinstance(oa_url, str):
+                oa_url = None
             oa_status = (OaStatus.OPEN if oa.get("is_oa")
                          else OaStatus.CLOSED if oa.get("is_oa") is False
                          else OaStatus.UNKNOWN)
 
+            keyword_items = w.get("keywords")
+            if not isinstance(keyword_items, list):
+                keyword_items = []
             keywords = [
                 k.get("display_name", "")
-                for k in (w.get("keywords") or [])
-                if k.get("display_name")
+                for k in keyword_items
+                if isinstance(k, dict) and k.get("display_name")
             ]
 
             abstract = None
-            if w.get("abstract_inverted_index"):
-                abstract = _inv_to_text(w["abstract_inverted_index"])
+            inv = w.get("abstract_inverted_index")
+            if isinstance(inv, dict):
+                abstract = _inv_to_text(inv)
 
             doi = w.get("doi")
+            if not isinstance(doi, str):
+                doi = None
             landing = w.get("id")
+            if not isinstance(landing, str):
+                landing = None
 
             out.append(
                 PaperRecord(
@@ -88,7 +118,7 @@ class OpenAlexConnector(BaseConnector):
 
 def _inv_to_text(inv: dict[str, list[int]]) -> str | None:
     """OpenAlex 的倒排摘要还原成普通文本。"""
-    if not inv:
+    if not isinstance(inv, dict) or not inv:
         return None
     pairs: list[tuple[int, str]] = []
     for word, positions in inv.items():

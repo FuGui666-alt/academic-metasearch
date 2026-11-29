@@ -1,6 +1,7 @@
 """arXiv connector —— 预印本，全文开放，ATOM XML 接口。"""
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 
 from ..models import EntityType, OaStatus, PaperRecord
@@ -13,6 +14,31 @@ NS = {
     "arxiv": "http://arxiv.org/schemas/atom",
 }
 
+# 用户输入直接进 Lucene 语法时，AND/OR/括号/引号会改变检索语义，
+# 甚至让整个请求 400。这里把输入当“词袋”处理：每个词加引号后按 AND
+# 组合，既保留普通多词查询的含义，也不再解释任何查询语法。
+_ARXIV_MAX_TERMS = 12
+_ARXIV_BOOLEAN = {"AND", "OR", "ANDNOT"}
+
+
+def _arxiv_search_query(query: str) -> str:
+    """把自由文本转成安全的 arXiv 查询串（每个词按字面匹配）。"""
+    terms: list[str] = []
+    for raw in re.split(r"\s+", (query or "").strip()):
+        token = raw.strip().strip("()").strip()
+        if not token or token.upper() in _ARXIV_BOOLEAN:
+            continue
+        token = token.replace('"', "").replace("\\", "")
+        if token:
+            terms.append(token)
+    if not terms:
+        # 纯运算符/标点输入：退化成一个字面词，避免生成非法查询。
+        fallback = re.sub(r'["\\()]', " ", query or "").strip()
+        if not fallback:
+            raise ValueError("arXiv 检索词不含有效字符")
+        terms = [fallback]
+    return " AND ".join(f'all:"{t}"' for t in terms[:_ARXIV_MAX_TERMS])
+
 
 @register
 class ArxivConnector(BaseConnector):
@@ -23,7 +49,7 @@ class ArxivConnector(BaseConnector):
 
     async def search(self, query: str, limit: int = 20) -> list[PaperRecord]:
         params = {
-            "search_query": f"all:{query}",
+            "search_query": _arxiv_search_query(query),
             "start": 0,
             "max_results": min(limit, 30),
             "sortBy": "relevance",
