@@ -18,7 +18,8 @@ def test_mcp_stdio_lifecycle_and_tool_list():
             tools = await session.list_tools()
             assert {t.name for t in tools.tools} == {
                 "metasearch", "citations", "oa_lookup", "list_sources",
-                "import_bibliography", "export_bibliography"
+                "import_bibliography", "export_bibliography",
+                "campus_search", "campus_download"
             }
             response = await session.call_tool(
                 "oa_lookup", {"doi": "https://example.com/not-a-doi"}
@@ -36,4 +37,9 @@ def test_mcp_stdio_lifecycle_and_tool_list():
             })
             result = json.loads(exported.content[0].text)
             assert json.loads(result["content"])[0]["title"] == "中文题录"
+            # 未经检索就下载必须被拒绝，且不发出任何网络请求
+            no_search = await session.call_tool("campus_download", {"pick": 1})
+            payload = json.loads(no_search.content[0].text)
+            assert payload["ok"] is False
+            assert "campus_search" in payload["error"]
     asyncio.run(run())

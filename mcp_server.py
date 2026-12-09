@@ -229,5 +229,83 @@ async def list_sources() -> dict:
     }
 
 
+# 最近一次 campus_search 的结果，仅存于进程内存，用于「下载第 N 篇」。
+# 不写盘、不跨进程；MCP 子进程重启后需要重新检索。
+_CAMPUS_LAST: dict = {"query": "", "results": []}
+
+
+@mcp.tool()
+async def campus_search(q: str, limit: int = 20) -> dict:
+    """在校园网内对知网做一次主题检索，只取第 1 页（最多 20 条）。
+
+    必须在学校出口 IP 内使用（校内直连或校园 VPN）。不在校园网时不会报错，
+    而是返回 ok=False 与 CARSI 入口链接，由用户自行在浏览器完成认证。
+
+    本工具只做一次检索：固定第 1 页，不翻页、不并发、不自动重试，
+    遇到登录页或验证码立即停止并返回继续检索的链接。
+
+    Args:
+        q: 检索词（≤300 字符），按「主题」字段检索
+        limit: 返回条数 1~20，超出自动压回 20
+
+    Returns:
+        {ok, query, count, results[{index,title,authors,venue,year,url,filename,dbcode}], error, links}
+    """
+    from app.campus import cnki
+
+    outcome = await cnki.search(q, limit)
+    if outcome.get("ok"):
+        _CAMPUS_LAST["query"] = outcome["query"]
+        _CAMPUS_LAST["results"] = outcome["results"]
+    return outcome
+
+
+@mcp.tool()
+async def campus_download(pick: int = 0, detail_url: str = "", output_dir: str = "") -> dict:
+    """下载单篇知网全文（PDF 优先，其次 CAJ）。
+
+    必须先调用 campus_search，再用 pick 指定要下载第几篇（从 1 起）；
+    也可以直接传 detail_url 指定详情页地址。检索不会自动下载，
+    每次调用只下载一篇。
+
+    输出目录优先级：参数 output_dir > 环境变量 CAMPUS_DOWNLOAD_DIR >
+    用户主目录下的 Downloads/cnki。下载内容会先校验文件头，
+    不是有效的 PDF 或 CAJ 时直接丢弃、不写盘。
+
+    Args:
+        pick: campus_search 结果中的序号（1 起）；与 detail_url 二选一
+        detail_url: kns.cnki.net 下的详情页地址；与 pick 二选一
+        output_dir: 输出目录，可留空
+
+    Returns:
+        {ok, format, file, size_bytes, source} 或 {ok: False, error, links}
+    """
+    import os
+
+    from app.campus import cnki
+
+    url = (detail_url or "").strip()
+    filename = ""
+    dbcode = "CJFD"
+
+    if not url:
+        try:
+            idx = int(pick)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "pick 必须是正整数，或改用 detail_url"}
+        results = _CAMPUS_LAST.get("results") or []
+        if not results:
+            return {"ok": False, "error": "没有可用的检索结果，请先调用 campus_search"}
+        hit = next((r for r in results if r.get("index") == idx), None)
+        if hit is None:
+            return {"ok": False, "error": f"序号 {idx} 不在最近一次检索结果中（共 {len(results)} 条）"}
+        url = hit.get("url") or ""
+        filename = hit.get("filename") or ""
+        dbcode = hit.get("dbcode") or "CJFD"
+
+    target = (output_dir or "").strip() or os.environ.get("CAMPUS_DOWNLOAD_DIR", "").strip() or None
+    return await cnki.download(url, filename=filename, dbcode=dbcode, output_dir=target)
+
+
 if __name__ == "__main__":
     mcp.run()
