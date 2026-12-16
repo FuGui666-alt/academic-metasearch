@@ -15,6 +15,7 @@ from .models import MergedRecord, PaperRecord
 from .normalize import (
     cross_ids,
     dedup_key,
+    doi_family,
     first_author_surname,
     normalize_doi,
     normalize_title,
@@ -101,14 +102,14 @@ def _identifier_union(buckets: dict[str, list[PaperRecord]]) -> list[list[PaperR
     一级精确键只认 DOI 与标题+作者+年份；同一实体的不同源记录可能
     DOI 一方缺失、标题略有差异，但 arXiv ID / PMID / OpenAlex ID 相同。
     这里用并查集按标识符合并，**尊重 DOI 冲突守卫**：两组都有 DOI 且
-    不同则不并（与模糊层同一哲学——两个不同 DOI 视为两篇）。
+    家族不同则不并（版本/增补材料后缀归一到主 DOI，见 doi_family）。
     """
     keys = list(buckets)
     parent = {k: k for k in keys}
     group_doi: dict[str, str | None] = {}
     for k in keys:
         group_doi[k] = next(
-            (normalize_doi(r.doi) for r in buckets[k] if normalize_doi(r.doi)), None
+            (doi_family(r.doi) for r in buckets[k] if doi_family(r.doi)), None
         )
 
     def find(k: str) -> str:
@@ -203,7 +204,9 @@ def _surname_key(name: str) -> str:
 def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
     """二级模糊去重：标题高度相似且年份兼容的合并。
 
-    只处理「至少一方没有 DOI」的情况——两边 DOI 都不同说明确实是两篇。
+    DOI 冲突守卫按「家族」比较：Mendeley 版本号（.1/.2）与 ACS 增补材料
+    （.s001）后缀归一到主 DOI，同一作品的版本/组件可在标题佐证下合并；
+    家族不同仍视为两篇。
 
     性能：先按年份分桶（只比较 ±1 年与无年份条目），归一化标题与长度只算
     一次，再交给 difflib。280 条随机标题原先约 2.3s，优化后降到几十毫秒。
@@ -225,7 +228,7 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
         if used[i]:
             continue
         group = [item.record]
-        group_doi = normalize_doi(item.record.doi)
+        group_doi = doi_family(item.record.doi)
         group_years = [years[i]] if years[i] is not None else []
         anchor_surname = first_author_surname(item.record.authors)
         meta_sources = list(item.sources)
@@ -240,7 +243,7 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
                 if used[j]:
                     continue
                 other = items[j]
-                other_doi = normalize_doi(other.record.doi)
+                other_doi = doi_family(other.record.doi)
                 # 检查整个组已接受的 DOI，避免无 DOI 的首条记录桥接不同 DOI。
                 if group_doi and other_doi and group_doi != other_doi:
                     continue
@@ -359,9 +362,9 @@ def _review_variant_match(
 
 def _should_fuzzy_merge(a: PaperRecord, b: PaperRecord) -> bool:
     """判断两条记录是否应因标题高度相似而合并。"""
-    doi_a = normalize_doi(a.doi)
-    doi_b = normalize_doi(b.doi)
-    # 两边 DOI 都有且不同 → 确认是两篇，不合并
+    doi_a = doi_family(a.doi)
+    doi_b = doi_family(b.doi)
+    # 两边 DOI 家族都有且不同 → 确认是两篇，不合并（版本/增补后缀已归一）
     if doi_a and doi_b and doi_a != doi_b:
         return False
 

@@ -67,6 +67,25 @@ def normalize_doi(doi: str | None) -> str | None:
     return d if _DOI.fullmatch(d) else None
 
 
+# Mendeley Data（10.17632）同一数据集的版本号后缀：10.17632/xxxx.1 / .2 …
+_DOI_VERSION_RE = re.compile(r"^(10\.17632/[a-z0-9]+)\.\d{1,2}$")
+# ACS（10.1021）增补材料 DOI：10.1021/xxxx.s001 …，是同一论文的组件
+_DOI_SUPP_RE = re.compile(r"^(10\.1021/.+)\.s\d{1,3}$")
+
+
+def doi_family(doi: str | None) -> str | None:
+    """DOI 的「作品家族」键：把版本/增补材料后缀归并到主 DOI。
+
+    仅用于去重冲突守卫——两个 DOI 家族相同视为同一作品的不同版本/组件，
+    允许在标题等佐证下合并；家族不同仍视为两篇。显示与导出保留原始 DOI。
+    """
+    d = normalize_doi(doi)
+    if not d:
+        return None
+    m = _DOI_VERSION_RE.match(d) or _DOI_SUPP_RE.match(d)
+    return m.group(1) if m else d
+
+
 def first_author_surname(authors: list[str]) -> str:
     """首作者姓氏：英文取末词，中文取前两字。
 

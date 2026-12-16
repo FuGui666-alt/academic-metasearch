@@ -11,7 +11,12 @@ import pytest
 from app import merger
 from app.merger import merge
 from app.models import PaperRecord
-from app.normalize import cross_ids, normalize_arxiv_id, normalize_title, strip_review_tail
+from app.normalize import (
+    cross_ids,
+    normalize_arxiv_id,
+    normalize_title,
+    strip_review_tail,
+)
 
 
 def _rec(source, title, authors=None, year=None, doi=None, ident="", ids=None):
@@ -156,3 +161,47 @@ def test_rapidfuzz_optional_fallback(monkeypatch):
         "soil moisture retrieval using gnss r",
         "soil moisture retrieval using gnss-r",
     )
+
+def test_doi_family_variants():
+    from app.normalize import doi_family
+    assert doi_family("10.17632/bx27hg9vwd.1") == "10.17632/bx27hg9vwd"
+    assert doi_family("https://doi.org/10.17632/bx27hg9vwd.2") == "10.17632/bx27hg9vwd"
+    assert doi_family("10.1021/acssensors.6c01493.s001") == "10.1021/acssensors.6c01493"
+    assert doi_family("10.1021/acssensors.6c01493") == "10.1021/acssensors.6c01493"
+    assert doi_family("10.1234/other.1") == "10.1234/other.1"  # 非 Mendeley 不动
+    assert doi_family(None) is None
+
+
+def test_mendeley_version_dois_merge_with_title_evidence():
+    a = _rec("datacite", "WheatVision: A Dataset of Wheat Seed Quality Assessment",
+             authors=["Sayali Shinde"], year=2026, doi="10.17632/bx27hg9vwd.1", ident="d1")
+    b = _rec("datacite", "WheatVision: A Dataset of Wheat Seed Quality Assessment",
+             authors=["Sayali Shinde"], year=2026, doi="10.17632/bx27hg9vwd", ident="d2")
+    out = merge([a, b])
+    assert len(out) == 1
+
+
+def test_acs_supporting_info_doi_merges():
+    a = _rec("crossref", "Ultrasensitive Detection of Mold Biomarker 1-Octen-3-ol",
+             year=2026, doi="10.1021/acssensors.6c01493.s001", ident="c1")
+    b = _rec("openalex", "Ultrasensitive Detection of Mold Biomarker 1-Octen-3-ol",
+             authors=["Dong Cheng"], year=2026, doi="10.1021/acssensors.6c01493", ident="o1")
+    out = merge([a, b])
+    assert len(out) == 1
+    assert set(out[0].sources) == {"crossref", "openalex"}
+
+
+def test_different_doi_families_still_separate():
+    a = _rec("crossref", "Same Generic Title About Grain Mold",
+             authors=["A Zhang"], year=2024, doi="10.1000/aaa", ident="x1")
+    b = _rec("openalex", "Same Generic Title About Grain Mold",
+             authors=["A Zhang"], year=2024, doi="10.1000/bbb", ident="x2")
+    assert len(merge([a, b])) == 2
+
+
+def test_version_suffix_different_titles_stay_separate():
+    a = _rec("datacite", "Dataset Alpha Images", authors=["S Shinde"], year=2026,
+             doi="10.17632/aaaa1111.1", ident="v1")
+    b = _rec("datacite", "Completely Different Dataset Beta", authors=["S Shinde"], year=2026,
+             doi="10.17632/aaaa1111", ident="v2")
+    assert len(merge([a, b])) == 2
