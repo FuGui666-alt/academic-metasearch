@@ -301,7 +301,9 @@
       allResults = data.results || [];
       liveSources = data.sources || liveSources;
       renderStatus(data);
+      applyCompare();
       renderResults();
+      saveHistoryEntry(data);
       // 结果已在 done 到达时可见，先解锁检索/导入导出；OA 增强仍可继续
       // 在后台补标签，不应把界面锁到 oa 事件结束。
       if (loading) {
@@ -352,6 +354,7 @@
     const t = typeFilter.value;
     if (t) list = list.filter((r) => r.type === t);
     if (oaFilter.checked) list = list.filter((r) => r.oa_status === "open");
+    if (compareOnly.checked && compareKnown) list = list.filter(isCompareNew);
     if (sortBy.value === "year") {
       list.sort((a, b) => (b.year || 0) - (a.year || 0));
     }
@@ -415,6 +418,7 @@
     tags.className = "tags";
     tags.appendChild(tag("span", r.type === "dataset" ? "数据集" : "论文",
       r.type === "dataset" ? "tag type-dataset" : "tag type-paper"));
+    if (isCompareNew(r)) tags.appendChild(tag("span", "新增", "tag new"));
     if (r.oa_status === "open") {
       const oa = (r.extra || {}).oa || {};
       const label = oa.license ? `开放获取 · ${oa.license}` : "开放获取";
@@ -704,8 +708,8 @@
         doi: d || null,
         abstract: "",
         type: w.type || "paper",
-        oa_status: w.is_oa ? "gold" : "unknown",
-        citations: Number.isFinite(+w.cited_by) ? +w.cited_by : 0,
+        oa_status: w.is_oa ? "open" : "unknown",
+        citation_count: Number.isFinite(+w.cited_by) ? +w.cited_by : 0,
         landing_url: landing,
         pdf_url: "",
         links: {},
@@ -718,6 +722,148 @@
     if (added) renderResults();
     return { added, dup };
   }
+
+  /* ---------- 检索历史与新论文对比 ---------- */
+  const historyPanel = $("historyPanel");
+  const historyList = $("historyList");
+  const historyStatus = $("historyStatus");
+  const historyClearBtn = $("historyClearBtn");
+  const compareWrap = $("compareWrap");
+  const compareOnly = $("compareOnly");
+  let pendingCompare = null;   // 等待下一次 done 的历史条目
+  let compareKnown = null;     // 上次检索的标识符集合（Set）
+
+  const normDoiKey = (d) => String(d || "").trim().toLowerCase()
+    .replace(/^https?:\/\/(dx\.)?doi\.org\//, "");
+
+  function recordKeys(r) {
+    const keys = [];
+    const d = normDoiKey(r.doi);
+    if (d) keys.push("doi:" + d);
+    const oa = (r.all_ids || {}).openalex;
+    if (oa) keys.push("oa:" + oa);
+    return keys;
+  }
+
+  function isCompareNew(r) {
+    if (!compareKnown) return false;
+    const keys = recordKeys(r);
+    // 没有任何标识符的条目无法证明“见过”，按新增处理
+    return !keys.some((k) => compareKnown.has(k));
+  }
+
+  function applyCompare() {
+    if (!pendingCompare) return;
+    const entry = pendingCompare;
+    pendingCompare = null;
+    compareKnown = new Set([
+      ...(entry.dois || []).map((d) => "doi:" + normDoiKey(d)),
+      ...(entry.openalex || []).map((i) => "oa:" + i),
+    ]);
+    compareWrap.hidden = false;
+    compareOnly.checked = false;
+    const n = allResults.filter(isCompareNew).length;
+    statusEl.insertAdjacentHTML("beforeend",
+      ` · <span class="new-hint">对比历史：${n} 篇新增</span>`);
+  }
+
+  function saveHistoryEntry(data) {
+    const limitSelect = document.getElementById("limitSelect");
+    const params = {
+      limit: limitSelect && limitSelect.value ? limitSelect.value : "20",
+      sort: sortBy.value,
+      type: typeFilter.value,
+      oa: !!oaFilter.checked,
+    };
+    const enabled = [...document.querySelectorAll(".chip.on")]
+      .map((c) => c.dataset.source).filter(Boolean);
+    const chipCount = sourcesBar.children.length;
+    if (chipCount && enabled.length < chipCount) params.sources = enabled.join(",");
+    const dois = [], openalex = [];
+    allResults.forEach((r) => {
+      const d = normDoiKey(r.doi);
+      if (d) dois.push(d);
+      const oa = (r.all_ids || {}).openalex;
+      if (oa) openalex.push(oa);
+    });
+    fetch("/api/history", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: data.query || qInput.value, params, dois, openalex, count: allResults.length }),
+    }).then(() => { if (historyPanel.open) loadHistory(); }).catch(() => {});
+  }
+
+  async function loadHistory() {
+    historyStatus.innerHTML = `<span class="spinner"></span>正在读取本机历史…`;
+    historyList.replaceChildren();
+    try {
+      const res = await fetch("/api/history");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      const entries = data.entries || [];
+      historyStatus.textContent = entries.length ? `共 ${entries.length} 条历史（仅存本机）` : "暂无历史记录";
+      const frag = document.createDocumentFragment();
+      entries.forEach((e) => {
+        const li = document.createElement("li");
+        const head = document.createElement("div");
+        head.className = "history-query";
+        head.textContent = e.query || "";
+        li.appendChild(head);
+        const meta = document.createElement("div");
+        meta.className = "history-meta";
+        const when = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
+        meta.textContent = `${when} · ${e.count || 0} 条结果`;
+        li.appendChild(meta);
+        const ops = document.createElement("div");
+        ops.className = "history-ops";
+        const rerun = document.createElement("button");
+        rerun.type = "button";
+        rerun.className = "btn-link ghost history-rerun";
+        rerun.textContent = "重跑对比";
+        rerun.addEventListener("click", () => {
+          const p = e.params || {};
+          const limitSelect = document.getElementById("limitSelect");
+          if (limitSelect && p.limit) limitSelect.value = p.limit;
+          if (p.sort) sortBy.value = p.sort;
+          typeFilter.value = p.type || "";
+          oaFilter.checked = !!p.oa;
+          if (typeof p.sources === "string") {
+            const want = new Set(p.sources.split(",").filter(Boolean));
+            [...sourcesBar.children].forEach((c) => {
+              if (!c.dataset.source) return;
+              c.classList.toggle("on", want.has(c.dataset.source));
+            });
+          }
+          pendingCompare = e;
+          compareKnown = null;
+          compareWrap.hidden = true;
+          doSearch(e.query);
+        });
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn-link ghost history-del";
+        del.textContent = "删除";
+        del.addEventListener("click", async () => {
+          await fetch(`/api/history/${encodeURIComponent(e.id)}`, { method: "DELETE" }).catch(() => {});
+          loadHistory();
+        });
+        ops.appendChild(rerun);
+        ops.appendChild(del);
+        li.appendChild(ops);
+        frag.appendChild(li);
+      });
+      historyList.appendChild(frag);
+    } catch (err) {
+      historyStatus.innerHTML = `<span class="bad">历史读取失败：${escapeHtml(err.message)}</span>`;
+    }
+  }
+
+  historyPanel.addEventListener("toggle", () => { if (historyPanel.open) loadHistory(); });
+  historyClearBtn.addEventListener("click", async () => {
+    await fetch("/api/history", { method: "DELETE" }).catch(() => {});
+    loadHistory();
+  });
+  compareOnly.addEventListener("change", renderResults);
 
   /* ---------- 学校图书馆资源 ---------- */
   // 数据来自后端 /api/school/resources（学校导航站公开接口，缓存 1h）。

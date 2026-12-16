@@ -13,6 +13,11 @@ class Element {
     this.classList = {
       add: (...names) => { this.className = [...new Set([...this.className.split(' '), ...names])].join(' '); },
       remove: (...names) => { this.className = this.className.split(' ').filter(n => !names.includes(n)).join(' '); },
+      toggle: (name, force) => {
+        const has = this.className.split(' ').includes(name);
+        const want = force === undefined ? !has : !!force;
+        if (want) this.classList.add(name); else this.classList.remove(name);
+      },
     };
   }
   set textContent(text) { this._text = String(text ?? ''); this.children = []; this._html = ''; }
@@ -48,6 +53,7 @@ function setup() {
     'bibliographyFormat', 'bibliographyExportFormat',
     'schoolPanel', 'schoolToggleBtn', 'schoolStatus', 'schoolTags', 'schoolSearch', 'schoolGrid', 'schoolOpen',
     'campusPanel', 'campusQuery', 'campusSearchBtn', 'campusStatus', 'campusResults', 'campusLinks',
+    'historyPanel', 'historyList', 'historyStatus', 'historyClearBtn', 'compareWrap', 'compareOnly',
   ].map(id => [id, new Element()]));
   ids.sortBy.value = 'score'; ids.bibliographyFormat.value = 'auto';
   ids.bibliographyExportFormat.value = 'bibtex'; ids.bibliographyExport.disabled = true;
@@ -359,4 +365,31 @@ test('snowball merges citation works into results, dedups by DOI, supports next 
   assert.equal(s.ids.results.children.length, before + 1); // second click: all duplicates
   assert.ok(s.created.filter(n => n.className.includes('cite-btn')).length >= 2,
     'snowball card must carry its own citation button for the next hop');
+});
+
+test('history rerun marks new papers, saves entry, and filters to new only', async () => {
+  const s = setup(); await Promise.resolve();
+  const entry = { id: 'h1', ts: 1700000000, query: 'mold detection',
+    params: { limit: '20', sort: 'score', type: '', oa: false },
+    dois: ['10.1/old'], openalex: ['Wold'], count: 1 };
+  s.respond({ entries: [entry] });
+  s.ids.historyPanel.open = true;
+  await s.ids.historyPanel.fire('toggle'); await settle();
+  const rerun = s.created.find(n => n.className.includes('history-rerun'));
+  assert.ok(rerun, 'history list must offer a rerun button');
+  const stream = controlledStream(s);
+  await rerun.fire('click'); await settle();
+  await stream.send('done', { query: 'mold detection', total: 2, elapsed_ms: 9, results: [
+    { ...searchRecord, title: 'Old paper', doi: 'https://doi.org/10.1/old', all_ids: { openalex: 'Wold' } },
+    { ...searchRecord, title: 'New paper', doi: '10.1/new', all_ids: { openalex: 'Wnew' } },
+  ], sources: [] });
+  assert.match(s.ids.status.innerHTML, /1 篇新增/);
+  assert.equal(s.ids.compareWrap.hidden, false);
+  assert.ok(s.created.some(n => n.className.split(' ').includes('new') && n.textContent === '新增'));
+  const save = s.calls.find(c => c.path === '/api/history' && c.options?.method === 'POST');
+  assert.ok(save, 'done must persist a history entry');
+  assert.deepEqual(JSON.parse(save.options.body).dois.sort(), ['10.1/new', '10.1/old']);
+  s.ids.compareOnly.checked = true;
+  await s.ids.compareOnly.fire('change'); await settle();
+  assert.equal(s.ids.results.children.length, 1);
 });

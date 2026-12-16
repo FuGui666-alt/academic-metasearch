@@ -9,7 +9,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -358,6 +358,58 @@ async def api_campus_search(
         return await cnki.search(q, limit)
     except Exception as e:
         raise HTTPException(status_code=502, detail=redact_secrets(f"{type(e).__name__}: {e}"))
+
+
+@app.get("/api/history")
+async def api_history_list():
+    from . import history
+
+    return {"entries": history.list_entries()}
+
+
+@app.post("/api/history")
+async def api_history_save(request: Request):
+    from . import history
+
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "请求体必须是有效 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(422, "请求体必须是 JSON 对象")
+    query = body.get("query")
+    if not isinstance(query, str) or not query.strip():
+        raise HTTPException(422, "查询词不能为空")
+
+    def _str_list(value, cap=500):
+        if not isinstance(value, list):
+            return []
+        return [x for x in value if isinstance(x, str)][:cap]
+
+    params = body.get("params")
+    entry = history.add_entry(
+        query,
+        params if isinstance(params, dict) else {},
+        _str_list(body.get("dois")),
+        _str_list(body.get("openalex")),
+        body.get("count") if isinstance(body.get("count"), int) else 0,
+    )
+    return entry
+
+
+@app.delete("/api/history/{entry_id}")
+async def api_history_delete(entry_id: str):
+    from . import history
+
+    return {"ok": history.delete_entry(entry_id)}
+
+
+@app.delete("/api/history")
+async def api_history_clear():
+    from . import history
+
+    history.clear()
+    return {"ok": True}
 
 
 @app.get("/api/citations")

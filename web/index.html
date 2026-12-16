@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261216c">
+<link rel="stylesheet" href="/static/style.css?v=20261216d">
 </head>
 <body>
 <header class="topbar">
@@ -83,9 +83,20 @@
     <ul id="campusResults" class="campus-results"></ul>
   </details>
 
+  <details class="history-panel" id="historyPanel">
+    <summary>检索历史与新论文对比</summary>
+    <p class="school-note">每次检索自动记录查询词与结果标识符（仅存本机 data/history.json，最多 50 条）。「重跑对比」会用相同参数重新检索，并把上次没有的论文标为「新增」——适合定期跟踪某个方向的新进展。</p>
+    <div class="school-controls">
+      <button type="button" id="historyClearBtn" class="btn-link ghost">清空历史</button>
+    </div>
+    <p id="historyStatus" role="status" aria-live="polite"></p>
+    <ul id="historyList" class="history-list"></ul>
+  </details>
+
   <div class="toolbar" id="toolbar" hidden>
     <div class="status" id="status"></div>
     <div class="filters">
+      <label id="compareWrap" hidden><input type="checkbox" id="compareOnly"> 只看新增</label>
       <label>类型
         <select id="typeFilter">
           <option value="">全部</option>
@@ -113,6 +124,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261216c"></script>
+<script src="/static/app.js?v=20261216d"></script>
 </body>
 </html>
