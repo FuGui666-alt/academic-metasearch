@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261216a">
+<link rel="stylesheet" href="/static/style.css?v=20261216b">
 </head>
 <body>
 <header class="topbar">
@@ -71,6 +71,18 @@
     <div class="school-grid" id="schoolGrid"></div>
   </details>
 
+  <details class="campus-panel" id="campusPanel">
+    <summary>校内知网检索（需校园网）</summary>
+    <p class="school-note">在校园网内对知网做一次主题检索（只取第 1 页，最多 20 条）。校外网络会返回 CARSI 认证入口，由你在浏览器里自行登录；本软件不代登录、不绕过验证、不自动下载。</p>
+    <div class="school-controls">
+      <input id="campusQuery" type="search" placeholder="知网主题检索词，如：土壤水分 遥感" autocomplete="off">
+      <button type="button" id="campusSearchBtn" class="campus-btn">检索知网</button>
+    </div>
+    <p id="campusStatus" role="status" aria-live="polite"></p>
+    <div id="campusLinks" class="campus-links"></div>
+    <ul id="campusResults" class="campus-results"></ul>
+  </details>
+
   <div class="toolbar" id="toolbar" hidden>
     <div class="status" id="status"></div>
     <div class="filters">
@@ -101,6 +113,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261216a"></script>
+<script src="/static/app.js?v=20261216b"></script>
 </body>
 </html>

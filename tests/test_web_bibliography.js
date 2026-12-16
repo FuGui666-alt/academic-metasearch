@@ -33,6 +33,8 @@ function setup() {
     'sourcesBar', 'typeFilter', 'oaFilter', 'sortBy', 'bibliographyFile', 'bibliographyText',
     'bibliographyStatus', 'bibliographyWarnings', 'bibliographyImport', 'bibliographyExport',
     'bibliographyFormat', 'bibliographyExportFormat',
+    'schoolPanel', 'schoolToggleBtn', 'schoolStatus', 'schoolTags', 'schoolSearch', 'schoolGrid', 'schoolOpen',
+    'campusPanel', 'campusQuery', 'campusSearchBtn', 'campusStatus', 'campusResults', 'campusLinks',
   ].map(id => [id, new Element()]));
   ids.sortBy.value = 'score'; ids.bibliographyFormat.value = 'auto';
   ids.bibliographyExportFormat.value = 'bibtex'; ids.bibliographyExport.disabled = true;

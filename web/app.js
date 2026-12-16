@@ -751,6 +751,82 @@
 
   schoolSearch.addEventListener("input", renderSchoolGrid);
 
+  /* ---------- 校内知网检索 ---------- */
+  const campusPanel = $("campusPanel");
+  const campusQuery = $("campusQuery");
+  const campusSearchBtn = $("campusSearchBtn");
+  const campusStatus = $("campusStatus");
+  const campusResults = $("campusResults");
+  const campusLinks = $("campusLinks");
+  let campusBusy = false;
+
+  campusPanel.addEventListener("toggle", () => {
+    if (campusPanel.open && !campusQuery.value) campusQuery.value = qInput.value;
+  });
+
+  async function campusSearch() {
+    const q = campusQuery.value.trim();
+    if (!q || campusBusy) return;
+    campusBusy = true;
+    campusSearchBtn.disabled = true;
+    campusStatus.innerHTML = `<span class="spinner"></span>正在校园网内检索知网…`;
+    campusResults.replaceChildren();
+    campusLinks.replaceChildren();
+    try {
+      const res = await fetch(`/api/campus/search?q=${encodeURIComponent(q)}&limit=20`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      renderCampusLinks(data.links || {});
+      if (!data.ok) {
+        campusStatus.innerHTML = `<span class="bad">${escapeHtml(data.error || "检索未成功")}</span>`;
+        return;
+      }
+      campusStatus.textContent = `知网返回 ${data.count} 条（第 1 页）`;
+      const frag = document.createDocumentFragment();
+      (data.results || []).forEach((r) => {
+        const li = document.createElement("li");
+        const url = safeUrl(r.url);
+        if (url) {
+          const a = document.createElement("a");
+          a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+          a.textContent = r.title || "(无标题)";
+          li.appendChild(a);
+        } else {
+          li.appendChild(document.createTextNode(r.title || "(无标题)"));
+        }
+        const meta = document.createElement("div");
+        meta.className = "campus-meta";
+        const parts = [];
+        if (r.authors && r.authors.length) parts.push(r.authors.slice(0, 3).join(", "));
+        if (r.venue) parts.push(r.venue);
+        if (r.year) parts.push(String(r.year));
+        meta.textContent = parts.join(" · ");
+        li.appendChild(meta);
+        frag.appendChild(li);
+      });
+      campusResults.appendChild(frag);
+    } catch (e) {
+      campusStatus.innerHTML = `<span class="bad">检索失败：${escapeHtml(e.message)}</span>`;
+    } finally {
+      campusBusy = false;
+      campusSearchBtn.disabled = false;
+    }
+  }
+
+  function renderCampusLinks(links) {
+    campusLinks.replaceChildren();
+    const labels = { carsi: "CARSI 认证入口", cnki_search: "知网检索页", school: "学校图书馆", detail: "详情页" };
+    Object.entries(links).forEach(([key, href]) => {
+      const b = linkBtn(labels[key] || key, href, "btn-link ghost");
+      if (b) campusLinks.appendChild(b);
+    });
+  }
+
+  campusSearchBtn.addEventListener("click", campusSearch);
+  campusQuery.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); campusSearch(); }
+  });
+
   loadSources();
   loadSchoolResources();
   if (initialQ) {

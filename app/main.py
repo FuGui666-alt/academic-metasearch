@@ -342,6 +342,24 @@ async def api_school_resources(
     }
 
 
+@app.get("/api/campus/search")
+async def api_campus_search(
+    q: str = Query(..., min_length=1, max_length=300, description="知网主题检索词"),
+    limit: int = Query(20, ge=1, le=20, description="条数（硬上限 20，只取第 1 页）"),
+):
+    """校园网内知网单次检索（app/campus/cnki.py 的 Web 入口）。
+
+    不在校园网时 ok=False 并附 CARSI 等跳转链接，由用户自行认证；
+    本端点不绕过登录/验证码，不翻页、不并发、不自动重试。
+    """
+    from .campus import cnki
+
+    try:
+        return await cnki.search(q, limit)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=redact_secrets(f"{type(e).__name__}: {e}"))
+
+
 @app.get("/api/citations")
 async def api_citations(
     id: str = Query(..., description="OpenAlex work id、DOI 或 OpenAlex URL"),
