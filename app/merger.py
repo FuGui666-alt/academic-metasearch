@@ -13,11 +13,20 @@ from difflib import SequenceMatcher
 
 from .models import MergedRecord, PaperRecord
 from .normalize import (
+    cross_ids,
     dedup_key,
     first_author_surname,
     normalize_doi,
     normalize_title,
+    strip_review_tail,
 )
+
+# 可选加速：rapidfuzz 是 C++ 实现的 Levenshtein 比率，比 difflib 快一个
+# 数量级；未安装时自动回退 difflib，行为一致（阈值口径相同）。
+try:
+    from rapidfuzz.fuzz import ratio as _rf_ratio
+except ImportError:  # pragma: no cover - 取决于运行环境是否安装
+    _rf_ratio = None
 
 # 合并时优先采用哪个源的元数据（越靠前越优先）
 SOURCE_PRIORITY = [
@@ -80,9 +89,56 @@ def merge(records: list[PaperRecord]) -> list[MergedRecord]:
     for rec in ordered:
         buckets.setdefault(dedup_key(rec), []).append(rec)
 
-    merged: list[MergedRecord] = [_combine(group) for group in buckets.values()]
+    groups = _identifier_union(buckets)
+    merged: list[MergedRecord] = [_combine(group) for group in groups]
 
     return _fuzzy_pass(merged)
+
+
+def _identifier_union(buckets: dict[str, list[PaperRecord]]) -> list[list[PaperRecord]]:
+    """把共享跨源标识符（arXiv / PMID / OpenAlex ID）的桶并成一组。
+
+    一级精确键只认 DOI 与标题+作者+年份；同一实体的不同源记录可能
+    DOI 一方缺失、标题略有差异，但 arXiv ID / PMID / OpenAlex ID 相同。
+    这里用并查集按标识符合并，**尊重 DOI 冲突守卫**：两组都有 DOI 且
+    不同则不并（与模糊层同一哲学——两个不同 DOI 视为两篇）。
+    """
+    keys = list(buckets)
+    parent = {k: k for k in keys}
+    group_doi: dict[str, str | None] = {}
+    for k in keys:
+        group_doi[k] = next(
+            (normalize_doi(r.doi) for r in buckets[k] if normalize_doi(r.doi)), None
+        )
+
+    def find(k: str) -> str:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    index: dict[str, str] = {}
+    for k in keys:
+        idents: set[str] = set()
+        for r in buckets[k]:
+            idents |= cross_ids(r)
+        for ident in sorted(idents):
+            if ident not in index:
+                index[ident] = k
+                continue
+            ra, rb = find(index[ident]), find(k)
+            if ra == rb:
+                continue
+            da, db = group_doi[ra], group_doi[rb]
+            if da and db and da != db:
+                continue  # DOI 冲突：确认为两篇，不并
+            parent[rb] = ra
+            group_doi[ra] = da or db
+
+    grouped: dict[str, list[PaperRecord]] = {}
+    for k in keys:
+        grouped.setdefault(find(k), []).extend(buckets[k])
+    return list(grouped.values())
 
 
 def _order_key(rec: PaperRecord):
@@ -208,7 +264,11 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
                     and _surname_key(anchor_surname) != _surname_key(other_surname)
                 ):
                     continue
-                if not _titles_match(titles[i], titles[j]):
+                if not _titles_match(titles[i], titles[j]) and not _review_variant_match(
+                    titles[i], titles[j],
+                    anchor_surname, other_surname,
+                    years[i], years[j],
+                ):
                     continue
                 used[j] = True
                 group.append(other.record)
@@ -270,11 +330,31 @@ def _titles_match(ta: str, tb: str) -> bool:
     # 长度差太大直接跳过，省算力
     if min(len(ta), len(tb)) / max(len(ta), len(tb)) < 0.8:
         return False
+    if _rf_ratio is not None:
+        return _rf_ratio(ta, tb) / 100.0 >= FUZZY_THRESHOLD
     matcher = SequenceMatcher(None, ta, tb)
     # quick_ratio 是 O(n) 的上界，先挡掉明显不相似的，再算精确 O(n*m)。
     if matcher.quick_ratio() < FUZZY_THRESHOLD:
         return False
     return matcher.ratio() >= FUZZY_THRESHOLD
+
+
+def _review_variant_match(
+    ta: str, tb: str,
+    surname_a: str, surname_b: str,
+    year_a: int | None, year_b: int | None,
+) -> bool:
+    """综述尾缀变体：剥掉「review/survey/综述」后标题相同，且有佐证。
+
+    「X」与「X: a review」可能是两篇不同文章，不能无条件合并。
+    佐证 = 首作者姓相同（双方都有时），或年份相同（双方都有时）。
+    """
+    sa, sb = strip_review_tail(ta), strip_review_tail(tb)
+    if not sa or sa != sb or sa == ta and sb == tb:
+        return False
+    if surname_a and surname_b:
+        return _surname_key(surname_a) == _surname_key(surname_b)
+    return year_a is not None and year_a == year_b
 
 
 def _should_fuzzy_merge(a: PaperRecord, b: PaperRecord) -> bool:

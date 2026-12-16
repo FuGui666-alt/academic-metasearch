@@ -34,13 +34,22 @@ def clean_text(s: str | None) -> str:
 
 
 def normalize_title(title: str | None) -> str:
-    """标题归一化：去标点、去尾缀噪声、小写、压空白。"""
+    """标题归一化：去标点、去出版状态尾缀、小写、压空白。
+
+    注意：「review / survey / 综述」这类尾缀**不在此处剥离**——
+    「X」与「X: a review」可能是两篇不同的文章，直接剥掉会在精确键层
+    无条件合并。该信号降级到模糊层，需作者/年份佐证才合并（见 merger）。
+    """
     t = clean_text(title)
     if not t:
         return ""
     t = _STATUS_SUFFIX.sub("", t)
-    t = _TAIL_NOISE.sub("", t)
     return _WS.sub(" ", t).strip()
+
+
+def strip_review_tail(title: str) -> str:
+    """剥掉标题尾部的综述类噪声（仅供模糊层在有佐证时使用）。"""
+    return _WS.sub(" ", _TAIL_NOISE.sub("", title)).strip()
 
 
 def normalize_doi(doi: str | None) -> str | None:
@@ -99,3 +108,54 @@ def dedup_key(rec) -> str:
         year = rec.year or ""
         return f"tsu:{title}|{surname}|{year}"
     return f"raw:{rec.source}:{rec.id}"
+
+
+_ARXIV_ID = re.compile(r"^(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})$")
+_OPENALEX_ID = re.compile(r"^W\d+$")
+
+
+def normalize_arxiv_id(s) -> str:
+    """arXiv ID 归一化：去 URL 前缀、去版本号、去 .pdf、小写。"""
+    if not isinstance(s, str) or not s.strip():
+        return ""
+    a = s.strip()
+    for prefix in ("https://arxiv.org/abs/", "http://arxiv.org/abs/",
+                   "https://arxiv.org/pdf/", "http://arxiv.org/pdf/",
+                   "arxiv:"):
+        if a.lower().startswith(prefix):
+            a = a[len(prefix):]
+            break
+    a = a.lower().removesuffix(".pdf")
+    a = re.sub(r"v\d+$", "", a)
+    return a if _ARXIV_ID.fullmatch(a) else ""
+
+
+def cross_ids(rec) -> set[str]:
+    """跨源标识符集合（arxiv / pmid / openalex），用于精确键之外的合并。
+
+    优先读 connector 写入的 extra["ids"]；对 arXiv / Europe PMC / OpenAlex
+    三个源补充原生 id 兜底，保证旧数据或未写 extra 的记录也能参与。
+    DOI 不在此列——它已是 dedup_key 的一级键，且冲突守卫另行处理。
+    """
+    out: set[str] = set()
+    extra = rec.extra if isinstance(rec.extra, dict) else {}
+    ids = extra.get("ids")
+    if isinstance(ids, dict):
+        ax = normalize_arxiv_id(ids.get("arxiv"))
+        if ax:
+            out.add(f"arxiv:{ax}")
+        pm = re.sub(r"\D", "", str(ids.get("pmid") or ""))
+        if pm:
+            out.add(f"pmid:{pm}")
+        oa = str(ids.get("openalex") or "").strip()
+        if _OPENALEX_ID.fullmatch(oa):
+            out.add(f"openalex:{oa}")
+    if rec.source == "arxiv":
+        ax = normalize_arxiv_id(rec.id)
+        if ax:
+            out.add(f"arxiv:{ax}")
+    elif rec.source == "europepmc" and str(rec.id).isdigit():
+        out.add(f"pmid:{rec.id}")
+    elif rec.source == "openalex" and _OPENALEX_ID.fullmatch(str(rec.id)):
+        out.add(f"openalex:{rec.id}")
+    return out

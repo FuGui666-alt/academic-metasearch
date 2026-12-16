@@ -90,6 +90,15 @@ class OpenAlexConnector(BaseConnector):
             landing = w.get("id")
             if not isinstance(landing, str):
                 landing = None
+            # 跨源标识符：OpenAlex 原生 id + PMID（ids.pmid 是 URL 形式）
+            cross: dict[str, str] = {"openalex": (landing or "").rsplit("/", 1)[-1]}
+            raw_ids = w.get("ids")
+            if isinstance(raw_ids, dict):
+                pm = raw_ids.get("pmid")
+                if isinstance(pm, str):
+                    pm = pm.rsplit("/", 1)[-1]
+                    if pm.isdigit():
+                        cross["pmid"] = pm
 
             out.append(
                 PaperRecord(
@@ -109,6 +118,7 @@ class OpenAlexConnector(BaseConnector):
                     citation_count=w.get("cited_by_count"),
                     score=self.normalize_score(i),
                     rank=i,
+                    extra={"ids": cross},
                 )
             )
             if len(out) >= limit:

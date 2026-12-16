@@ -111,10 +111,11 @@ class ArxivConnector(BaseConnector):
 
             journal = e.find("arxiv:journal_ref", NS)
 
+            aid = _txt(e.find("a:id", NS)).rsplit("/", 1)[-1]
             out.append(
                 PaperRecord(
                     source=self.name,
-                    id=_txt(e.find("a:id", NS)).rsplit("/", 1)[-1],
+                    id=aid,
                     title=title,
                     authors=authors,
                     year=year,
@@ -128,6 +129,7 @@ class ArxivConnector(BaseConnector):
                     landing_url=link,
                     score=self.normalize_score(i),
                     rank=i,
+                    extra={"ids": {"arxiv": aid}},
                 )
             )
             if len(out) >= limit:

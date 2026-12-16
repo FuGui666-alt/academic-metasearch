@@ -81,6 +81,7 @@ class EuropePmcConnector(BaseConnector):
                     citation_count=w.get("citedByCount"),
                     score=self.normalize_score(i),
                     rank=i,
+                    extra={"ids": {"pmid": w.get("pmid")}},
                 )
             )
             if len(out) >= limit:

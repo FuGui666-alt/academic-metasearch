@@ -67,9 +67,10 @@ def test_status_suffix_does_not_change_paper_identity(raw):
     )
 
 
-def test_status_suffix_strips_before_review_noise():
-    # 「survey : preprint」要能同时剥掉两层尾缀
-    assert normalize_title("Deep learning survey : preprint") == "deep learning"
+def test_status_suffix_strips_but_review_tail_kept():
+    # 出版状态尾缀照剥；综述尾缀保留在归一标题里——
+    # 「X」与「X: a review」可能是两篇文章，降级到模糊层凭佐证合并。
+    assert normalize_title("Deep learning survey : preprint") == "deep learning survey"
 
 
 @pytest.mark.parametrize("name,expected", [

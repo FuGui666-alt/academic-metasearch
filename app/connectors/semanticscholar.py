@@ -82,6 +82,13 @@ class SemanticScholarConnector(BaseConnector):
             ext = w.get("externalIds") or {}
             doi = ext.get("DOI") if isinstance(ext, dict) else None
             doi = doi if isinstance(doi, str) else None
+            # 跨源标识符：供归并层做标识符精确合并（arXiv 预印本 / PMID）
+            cross: dict[str, str] = {}
+            if isinstance(ext, dict):
+                if isinstance(ext.get("ArXiv"), str) and ext["ArXiv"]:
+                    cross["arxiv"] = ext["ArXiv"]
+                if isinstance(ext.get("PubMed"), str) and ext["PubMed"]:
+                    cross["pmid"] = ext["PubMed"]
 
             oa = w.get("openAccessPdf") or {}
             oa_pdf = oa.get("url") if isinstance(oa, dict) else None
@@ -116,6 +123,7 @@ class SemanticScholarConnector(BaseConnector):
                     citation_count=w.get("citationCount"),
                     score=self.normalize_score(i),
                     rank=i,
+                    extra={"ids": cross},
                 )
             )
             if len(out) >= limit:

@@ -100,6 +100,7 @@ class InspireConnector(BaseConnector):
             paper_abstract = next((a for p in objects(metadata.get("abstracts")) if (a := abstract(p.get("value")))), None)
             keywords = [s for k in objects(metadata.get("keywords")) if (s := first_text(k.get("value")))]
             fulltext = _fulltext(metadata)
+            eprints = [s for e in objects(metadata.get("arxiv_eprints")) if (s := first_text(e.get("value")))]
             out.append(PaperRecord(
                 source=self.name, id=ident, title=title, authors=authors,
                 year=publication_year, doi=paper_doi, venue=venue,
@@ -110,7 +111,8 @@ class InspireConnector(BaseConnector):
                 rank=rank, score=self.normalize_score(rank),
                 extra={"document_type": strings(metadata.get("document_type")),
                        "bibliography": bibliography, "publication_info": publication_details,
-                       "arxiv_eprints": [s for e in objects(metadata.get("arxiv_eprints")) if (s := first_text(e.get("value")))]},
+                       "arxiv_eprints": eprints,
+                       "ids": {"arxiv": eprints[0]} if eprints else {}},
             ))
             if len(out) >= size:
                 break
