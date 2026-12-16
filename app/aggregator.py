@@ -40,7 +40,7 @@ from .redact import redact_secrets
 #     as a test case selection strategy"）。
 # 用户显式指定 sources 时完全遵从，不受此规则影响；跳过的源以
 # skipped=True 出现在 source 事件里，前端单独展示原因，不算失败。
-SKIP_FOR_CJK = ("europepmc", "openreview")
+SKIP_FOR_CJK = ("europepmc", "openreview", "pubmed", "dblp")
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _LATIN_RE = re.compile(r"[A-Za-z]")

@@ -172,5 +172,5 @@ def test_frontend_new_controls_and_source_discovery_contract():
             assert f'id="{control}"' in html
         assert "远程部署" in html
         sources = client.get("/api/sources").json()["sources"]
-        assert {"hal", "osti", "ntrs", "inspire"} <= {s["name"] for s in sources}
-        assert len(sources) == 14
+        assert {"hal", "osti", "ntrs", "inspire", "dblp", "pubmed"} <= {s["name"] for s in sources}
+        assert len(sources) == 16
