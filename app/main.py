@@ -412,6 +412,36 @@ async def api_history_clear():
     return {"ok": True}
 
 
+@app.get("/api/ai/config")
+async def api_ai_config():
+    from . import ai_score
+
+    return ai_score.config()
+
+
+@app.post("/api/ai/score")
+async def api_ai_score(request: Request):
+    from . import ai_score
+
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError) as exc:
+        raise HTTPException(400, "请求体必须是有效 JSON") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(422, "请求体必须是 JSON 对象")
+    query = body.get("query")
+    records = body.get("records")
+    if not isinstance(query, str) or not query.strip():
+        raise HTTPException(422, "查询词不能为空")
+    if not isinstance(records, list) or not records:
+        raise HTTPException(422, "records 必须是非空数组")
+    records = [r for r in records if isinstance(r, dict)][:20]
+    result = await ai_score.score(query, records)
+    if not result.get("ok") and "未配置" in str(result.get("error")):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
 @app.get("/api/citations")
 async def api_citations(
     id: str = Query(..., description="OpenAlex work id、DOI 或 OpenAlex URL"),

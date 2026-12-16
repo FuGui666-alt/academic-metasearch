@@ -419,6 +419,11 @@
     tags.appendChild(tag("span", r.type === "dataset" ? "数据集" : "论文",
       r.type === "dataset" ? "tag type-dataset" : "tag type-paper"));
     if (isCompareNew(r)) tags.appendChild(tag("span", "新增", "tag new"));
+    if (r._ai) {
+      const ai = tag("span", `AI ${r._ai.score}`, "tag ai");
+      ai.setAttribute("title", r._ai.reason || "");
+      tags.appendChild(ai);
+    }
     if (r.oa_status === "open") {
       const oa = (r.extra || {}).oa || {};
       const label = oa.license ? `开放获取 · ${oa.license}` : "开放获取";
@@ -722,6 +727,50 @@
     if (added) renderResults();
     return { added, dup };
   }
+
+  /* ---------- 可选 AI 相关度评分 ---------- */
+  const aiScoreBtn = $("aiScoreBtn");
+  let aiBusy = false;
+  fetch("/api/ai/config").then((r) => r.json()).then((cfg) => {
+    if (cfg && cfg.enabled) aiScoreBtn.hidden = false;
+  }).catch(() => {});
+
+  aiScoreBtn.addEventListener("click", async () => {
+    if (aiBusy) return;
+    const list = filtered().slice(0, 20);
+    if (!list.length) return;
+    aiBusy = true;
+    aiScoreBtn.disabled = true;
+    const old = aiScoreBtn.textContent;
+    aiScoreBtn.textContent = "AI 评分中…";
+    try {
+      const res = await fetch("/api/ai/score", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: qInput.value,
+          records: list.map((r) => ({ title: r.title, abstract: r.abstract, year: r.year, venue: r.venue })),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      if (!data.ok) throw new Error(data.error || "评分失败");
+      (data.scores || []).forEach((s) => {
+        const r = list[s.index];
+        if (r) r._ai = { score: s.score, reason: s.reason };
+      });
+      renderResults();
+      statusEl.insertAdjacentHTML("beforeend",
+        ` · <span class="oa-hint">AI 已评分 ${(data.scores || []).length} 条（${escapeHtml(data.model || "")}，悬停徽章看理由）</span>`);
+    } catch (e) {
+      statusEl.insertAdjacentHTML("beforeend",
+        ` · <span class="bad">AI 评分失败：${escapeHtml(e.message)}</span>`);
+    } finally {
+      aiBusy = false;
+      aiScoreBtn.disabled = false;
+      aiScoreBtn.textContent = old;
+    }
+  });
 
   /* ---------- 检索历史与新论文对比 ---------- */
   const historyPanel = $("historyPanel");

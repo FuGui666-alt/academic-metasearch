@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261216d">
+<link rel="stylesheet" href="/static/style.css?v=20261216e">
 </head>
 <body>
 <header class="topbar">
@@ -97,6 +97,7 @@
     <div class="status" id="status"></div>
     <div class="filters">
       <label id="compareWrap" hidden><input type="checkbox" id="compareOnly"> 只看新增</label>
+      <button type="button" id="aiScoreBtn" class="btn-link ghost" hidden>AI 相关度评分</button>
       <label>类型
         <select id="typeFilter">
           <option value="">全部</option>
@@ -124,6 +125,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261216d"></script>
+<script src="/static/app.js?v=20261216e"></script>
 </body>
 </html>

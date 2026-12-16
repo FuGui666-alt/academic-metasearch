@@ -54,6 +54,7 @@ function setup() {
     'schoolPanel', 'schoolToggleBtn', 'schoolStatus', 'schoolTags', 'schoolSearch', 'schoolGrid', 'schoolOpen',
     'campusPanel', 'campusQuery', 'campusSearchBtn', 'campusStatus', 'campusResults', 'campusLinks',
     'historyPanel', 'historyList', 'historyStatus', 'historyClearBtn', 'compareWrap', 'compareOnly',
+    'aiScoreBtn',
   ].map(id => [id, new Element()]));
   ids.sortBy.value = 'score'; ids.bibliographyFormat.value = 'auto';
   ids.bibliographyExportFormat.value = 'bibtex'; ids.bibliographyExport.disabled = true;
@@ -75,6 +76,7 @@ function setup() {
     fetch: async (path, options) => {
       calls.push({ path, options });
       if (path === '/api/sources') return { json: async () => ({ sources: [{ name: 'hal', label: 'HAL' }] }) };
+      if (path === '/api/ai/config') return { ok: true, json: async () => ({ enabled: true, model: 'test-model' }) };
       if (path.startsWith('/api/search/stream')) return { ok: true, body: { getReader: () => ({ read: readStream }) } };
       if (error) throw error;
       return { ok: response.ok !== false, status: response.status || 200, json: async () => response };
@@ -392,4 +394,22 @@ test('history rerun marks new papers, saves entry, and filters to new only', asy
   s.ids.compareOnly.checked = true;
   await s.ids.compareOnly.fire('change'); await settle();
   assert.equal(s.ids.results.children.length, 1);
+});
+
+test('AI scoring adds badges with reason tooltips', async () => {
+  const s = setup(); await settle();
+  const stream = controlledStream(s);
+  s.ids.q.value = 'mold';
+  await s.ids.searchForm.fire('submit'); await settle();
+  await stream.send('done', { query: 'mold', total: 1, elapsed_ms: 3,
+    results: [{ ...searchRecord, abstract: 'x' }], sources: [] });
+  assert.equal(s.ids.aiScoreBtn.hidden, false);
+  s.respond({ ok: true, model: 'test-model', scores: [{ index: 0, score: 8.5, reason: '高度相关' }] });
+  await s.ids.aiScoreBtn.fire('click'); await settle();
+  const badge = s.created.find(n => n.className.split(' ').includes('ai') && /^AI /.test(n.textContent));
+  assert.ok(badge, 'scored card must show an AI badge');
+  assert.equal(badge.title, '高度相关');
+  assert.match(s.ids.status.innerHTML, /AI 已评分 1 条/);
+  const call = s.calls.find(c => c.path === '/api/ai/score');
+  assert.equal(JSON.parse(call.options.body).records.length, 1);
 });
