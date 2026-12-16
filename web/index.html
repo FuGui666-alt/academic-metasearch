@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261129a">
+<link rel="stylesheet" href="/static/style.css?v=20261216a">
 </head>
 <body>
 <header class="topbar">
@@ -59,6 +59,18 @@
     <ul id="bibliographyWarnings" class="bibliography-warnings"></ul>
   </details>
 
+  <details class="school-panel" id="schoolPanel" hidden>
+    <summary>学校图书馆资源<span id="schoolLibName" class="school-libname"></span></summary>
+    <p class="school-note">学校已购 / 共享 / 试用数据库的直达入口，数据来自学校电子资源导航站。下载全文需在校园网内，或先登录学校 WebVPN；本软件只跳转，不代登录、不抓取内容。</p>
+    <div class="school-controls">
+      <input id="schoolSearch" type="search" placeholder="过滤数据库名称，如：知网 / IEEE / 万方" autocomplete="off">
+      <div class="school-tags" id="schoolTags"></div>
+      <a id="schoolNav" class="btn-link ghost" href="#" target="_blank" rel="noopener noreferrer" hidden>打开导航页</a>
+    </div>
+    <p id="schoolStatus" role="status" aria-live="polite"></p>
+    <div class="school-grid" id="schoolGrid"></div>
+  </details>
+
   <div class="toolbar" id="toolbar" hidden>
     <div class="status" id="status"></div>
     <div class="filters">
@@ -89,6 +101,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261129a"></script>
+<script src="/static/app.js?v=20261216a"></script>
 </body>
 </html>

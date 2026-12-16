@@ -305,6 +305,43 @@ async def api_oa_lookup(doi: str):
     return {"doi": d, **info}
 
 
+@app.get("/api/school/resources")
+async def api_school_resources(
+    kw: str = Query("", max_length=100, description="按名称过滤（子串，忽略大小写）"),
+    tag: str = Query("", max_length=30, description="按标签精确过滤，如 中文/外文/OA"),
+):
+    """学校图书馆已购数据库清单（超星 ersp 导航站公开接口，只读）。
+
+    未配置 SCHOOL_ERSP_BASE/CODE 或 SCHOOL_LIBRARY_URL 时 enabled=false，
+    前端不渲染「学校资源」面板。清单缓存 1h，过滤在缓存副本上进行。
+    """
+    from .connectors.base import school_library_url
+    from .school_resources import (
+        SchoolResources,
+        SchoolResourcesError,
+        ersp_config,
+        filter_resources,
+    )
+
+    cfg = ersp_config()
+    if not cfg:
+        return {"enabled": False, "resources": [], "total": 0}
+    base, code = cfg
+    try:
+        data = await SchoolResources(base, code).fetch()
+    except SchoolResourcesError as e:
+        raise HTTPException(status_code=502, detail=redact_secrets(str(e)))
+    items = filter_resources(data["resources"], kw, tag)
+    return {
+        "enabled": True,
+        "library_name": data["library_name"],
+        "fetched_at": data["fetched_at"],
+        "nav_url": school_library_url() or f"{base}/databaseList",
+        "total": len(items),
+        "resources": items,
+    }
+
+
 @app.get("/api/citations")
 async def api_citations(
     id: str = Query(..., description="OpenAlex work id、DOI 或 OpenAlex URL"),

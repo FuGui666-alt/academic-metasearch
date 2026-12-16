@@ -97,6 +97,13 @@
     try {
       const text = bibliographyText.value;
       if (new TextEncoder().encode(text).length > MAX_BIBLIOGRAPHY_BYTES) throw new Error("文本超过 1 MiB，请分批导入。");
+      // 切换到题录导入前先使旧检索身份失效：done 后的 OA 仍可能到达。
+      // 序号先递增，连已缓冲的事件和旧流 finally 也不得改写当前状态。
+      ++searchSeq;
+      if (activeSearch) {
+        activeSearch.abort();
+        activeSearch = null;
+      }
       const data = await bibliographyRequest("import", { text, format: $("bibliographyFormat").value });
       allResults = data.results || [];
       liveSources = [];
@@ -635,7 +642,117 @@
         "暂无引用数据", "referenced");
   }
 
+  /* ---------- 学校图书馆资源 ---------- */
+  // 数据来自后端 /api/school/resources（学校导航站公开接口，缓存 1h）。
+  // 一次拉全量，过滤在本地做，输入即时响应、不打后端。
+  const schoolPanel = $("schoolPanel");
+  const schoolGrid = $("schoolGrid");
+  const schoolSearch = $("schoolSearch");
+  const schoolTagsEl = $("schoolTags");
+  const schoolStatus = $("schoolStatus");
+  const schoolLibName = $("schoolLibName");
+  const schoolNav = $("schoolNav");
+  let schoolResources = [];
+  let schoolTag = "";
+  let schoolLoading = false;
+  const SCHOOL_TAG_ORDER = ["中文", "外文", "共享", "试用", "OA"];
+
+  async function loadSchoolResources() {
+    if (schoolLoading) return;
+    schoolLoading = true;
+    const wasHidden = schoolPanel.hidden;
+    schoolStatus.innerHTML = `<span class="spinner"></span>正在加载学校数据库清单…`;
+    try {
+      const res = await fetch("/api/school/resources");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      if (!data.enabled) { schoolPanel.hidden = true; return; }
+      schoolResources = data.resources || [];
+      schoolPanel.hidden = false;
+      schoolLibName.textContent = data.library_name ? ` · ${data.library_name}` : "";
+      const nav = safeUrl(data.nav_url);
+      if (nav) { schoolNav.href = nav; schoolNav.hidden = false; }
+      renderSchoolTags();
+      renderSchoolGrid();
+    } catch (e) {
+      // 旧后端没有该端点（404）且面板本就隐藏时保持隐藏，不报错打扰
+      if (wasHidden && /404/.test(e.message)) { schoolPanel.hidden = true; return; }
+      schoolPanel.hidden = false;
+      schoolStatus.innerHTML = `<span class="bad">学校资源加载失败：${escapeHtml(e.message)}</span> `;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-link ghost school-retry";
+      btn.textContent = "重试";
+      btn.addEventListener("click", loadSchoolResources);
+      schoolStatus.appendChild(btn);
+    } finally {
+      schoolLoading = false;
+    }
+  }
+
+  function renderSchoolTags() {
+    const counts = new Map();
+    schoolResources.forEach((r) => (r.tags || []).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
+    const names = [...counts.keys()].sort((a, b) => {
+      const ia = SCHOOL_TAG_ORDER.indexOf(a), ib = SCHOOL_TAG_ORDER.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b, "zh");
+    });
+    schoolTagsEl.replaceChildren();
+    names.forEach((name) => {
+      const chip = document.createElement("span");
+      chip.className = "chip" + (schoolTag === name ? " on" : "");
+      chip.textContent = `${name} ${counts.get(name)}`;
+      chip.title = `点击${schoolTag === name ? "取消" : ""}筛选「${name}」`;
+      chip.addEventListener("click", () => {
+        schoolTag = schoolTag === name ? "" : name;
+        renderSchoolTags();
+        renderSchoolGrid();
+      });
+      schoolTagsEl.appendChild(chip);
+    });
+  }
+
+  function schoolFiltered() {
+    const k = schoolSearch.value.trim().toLowerCase();
+    return schoolResources.filter((r) =>
+      (!k || r.name.toLowerCase().includes(k)) &&
+      (!schoolTag || (r.tags || []).includes(schoolTag)));
+  }
+
+  function renderSchoolGrid() {
+    const list = schoolFiltered();
+    schoolGrid.replaceChildren();
+    const frag = document.createDocumentFragment();
+    list.forEach((r) => {
+      const url = safeUrl(r.url);
+      if (!url) return;
+      const el = document.createElement("div");
+      el.className = "school-card";
+      const a = document.createElement("a");
+      a.className = "school-name";
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = r.name;
+      el.appendChild(a);
+      if (r.tags && r.tags.length) {
+        const t = document.createElement("div");
+        t.className = "school-card-tags";
+        r.tags.forEach((x) => t.appendChild(tag("span", x, "tag")));
+        el.appendChild(t);
+      }
+      frag.appendChild(el);
+    });
+    schoolGrid.appendChild(frag);
+    schoolStatus.textContent = list.length
+      ? `显示 ${list.length} / ${schoolResources.length} 个数据库 · 清单缓存 1 小时`
+      : "没有匹配的数据库，换个关键词或取消标签筛选。";
+  }
+
+  schoolSearch.addEventListener("input", renderSchoolGrid);
+
   loadSources();
+  loadSchoolResources();
   if (initialQ) {
     qInput.value = initialQ;
     doSearch(initialQ);
