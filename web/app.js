@@ -842,12 +842,15 @@
     }).then(() => { if (historyPanel.open) loadHistory(); }).catch(() => {});
   }
 
+  let historySeq = 0;
   async function loadHistory() {
+    const seq = ++historySeq;
     historyStatus.innerHTML = `<span class="spinner"></span>正在读取本机历史…`;
     historyList.replaceChildren();
     try {
       const res = await fetch("/api/history");
       const data = await res.json().catch(() => ({}));
+      if (seq !== historySeq) return;  // 已有更新的加载在跑，丢弃本次结果
       if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
       const entries = data.entries || [];
       historyStatus.textContent = entries.length ? `共 ${entries.length} 条历史（仅存本机）` : "暂无历史记录";
@@ -903,6 +906,7 @@
       });
       historyList.appendChild(frag);
     } catch (err) {
+      if (seq !== historySeq) return;
       historyStatus.innerHTML = `<span class="bad">历史读取失败：${escapeHtml(err.message)}</span>`;
     }
   }
