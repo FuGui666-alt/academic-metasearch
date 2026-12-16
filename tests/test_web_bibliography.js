@@ -20,6 +20,19 @@ class Element {
   set innerHTML(html) { this._html = html; this._text = ''; this.children = []; }
   get innerHTML() { return this._html || this._text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); }
   addEventListener(type, handler) { this.listeners[type] = handler; }
+  setAttribute(k, v) { this[k] = v; }
+  querySelector(sel) {
+    const cls = sel.replace(/^\./, '');
+    const walk = (node) => {
+      for (const c of node.children) {
+        if (c.className.split(' ').includes(cls)) return c;
+        const deep = walk(c);
+        if (deep) return deep;
+      }
+      return null;
+    };
+    return walk(this);
+  }
   appendChild(child) { if (child.tagName === 'fragment') this.children.push(...child.children); else this.children.push(child); return child; }
   replaceChildren(...children) { this._text = ''; this._html = ''; this.children = children; }
   insertAdjacentHTML(_position, html) { this._html = this.innerHTML + html; }
@@ -42,6 +55,7 @@ function setup() {
   let response, error, readStream;
   const document = {
     getElementById: id => ids[id], body: new Element('body'),
+    addEventListener() {},
     createElement: tag => { const node = new Element(tag); created.push(node); return node; },
     createDocumentFragment: () => new Element('fragment'),
     querySelectorAll: () => ids.sourcesBar.children.filter(c => c.className.split(' ').includes('on')),
@@ -320,4 +334,29 @@ test('oversized input rejected locally leaves the current OA stream active', asy
     await stream.send('oa', { open_count: 0, results: [{ ...searchRecord, title: 'Still active' }] });
     assert.equal(s.ids.results.children[0].children[0].textContent, 'Still active');
   } finally { await stream.end(); }
+});
+
+test('snowball merges citation works into results, dedups by DOI, supports next hop', async () => {
+  const s = setup(); await Promise.resolve();
+  const stream = controlledStream(s);
+  s.ids.q.value = 'seed';
+  await s.ids.searchForm.fire('submit'); await settle();
+  await stream.send('done', { query: 'seed', total: 1, elapsed_ms: 5,
+    results: [{ ...searchRecord, all_ids: { openalex: 'Wseed' }, doi: '10.1/seed' }], sources: [] });
+  const citeBtn = s.created.find(n => n.className.includes('cite-btn'));
+  assert.ok(citeBtn, 'seed card must expose a citation button');
+  s.respond({ citing: [
+    { id: 'W1', title: 'Citing A', doi: 'https://doi.org/10.1/seed', year: 2025, authors: ['A'], cited_by: 3, is_oa: true, oa_url: 'https://oa.example/a' },
+    { id: 'W2', title: 'Citing B', doi: null, year: 2024, authors: [], cited_by: 1, is_oa: false },
+  ], referenced: [], errors: {} });
+  await citeBtn.fire('click'); await settle();
+  const snowBtn = s.created.find(n => n.className.includes('snowball-btn'));
+  assert.ok(snowBtn, 'citation panel must offer a snowball button');
+  const before = s.ids.results.children.length;
+  await snowBtn.fire('click'); await settle();
+  assert.equal(s.ids.results.children.length, before + 1); // W1 shares seed DOI -> skipped
+  await snowBtn.fire('click'); await settle();
+  assert.equal(s.ids.results.children.length, before + 1); // second click: all duplicates
+  assert.ok(s.created.filter(n => n.className.includes('cite-btn')).length >= 2,
+    'snowball card must carry its own citation button for the next hop');
 });

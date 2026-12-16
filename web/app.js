@@ -545,17 +545,29 @@
     if (citePanel) return citePanel;
     citePanel = document.createElement("div");
     citePanel.className = "cite-overlay";
-    citePanel.innerHTML = `
-      <div class="cite-modal" role="dialog" aria-modal="true">
-        <div class="cite-head">
-          <div class="cite-title"></div>
-          <button class="cite-close" type="button" aria-label="关闭">×</button>
-        </div>
-        <div class="cite-body"></div>
-      </div>`;
+    const modal = document.createElement("div");
+    modal.className = "cite-modal";
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    const head = document.createElement("div");
+    head.className = "cite-head";
+    const title = document.createElement("div");
+    title.className = "cite-title";
+    const close = document.createElement("button");
+    close.className = "cite-close";
+    close.type = "button";
+    close.setAttribute("aria-label", "关闭");
+    close.textContent = "×";
+    head.appendChild(title);
+    head.appendChild(close);
+    const body = document.createElement("div");
+    body.className = "cite-body";
+    modal.appendChild(head);
+    modal.appendChild(body);
+    citePanel.appendChild(modal);
     document.body.appendChild(citePanel);
 
-    citePanel.querySelector(".cite-close").addEventListener("click", closePanel);
+    close.addEventListener("click", closePanel);
     citePanel.addEventListener("click", (e) => {
       if (e.target === citePanel) closePanel();
     });
@@ -640,6 +652,71 @@
         "暂无被引数据（可能是新论文）", "citing") +
       section("引用 · 本文引用了谁（找奠基文献）", "按被引数排序", referenced,
         "暂无引用数据", "referenced");
+
+    // 滚雪球：把引文列表并入主结果（按 DOI/OpenAlex id 去重）。
+    // 并入的卡片自带「引用关系」按钮，可继续扩下一跳。
+    const bar = document.createElement("div");
+    bar.className = "cite-snowball";
+    const note = document.createElement("span");
+    note.className = "cite-snowball-note";
+    [["citing", "滚雪球：被引文献并入结果", citing],
+     ["referenced", "滚雪球：参考文献并入结果", referenced]].forEach(([dir, label, list]) => {
+      if (!list.length) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-link ghost snowball-btn";
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        const { added, dup } = snowballIntoResults(list, dir);
+        note.textContent = `已并入 ${added} 条（跳过重复 ${dup} 条）；在结果里点「引用关系」可继续扩下一跳`;
+      });
+      bar.appendChild(b);
+    });
+    bar.appendChild(note);
+    bodyEl.appendChild(bar);
+  }
+
+  function snowballIntoResults(works, dir) {
+    const normDoi = (d) => String(d || "").trim().toLowerCase()
+      .replace(/^https?:\/\/(dx\.)?doi\.org\//, "");
+    const keys = new Set();
+    allResults.forEach((r) => {
+      const d = normDoi(r.doi);
+      if (d) keys.add("doi:" + d);
+      const oa = (r.all_ids || {}).openalex;
+      if (oa) keys.add("oa:" + oa);
+    });
+    let added = 0, dup = 0;
+    works.forEach((w) => {
+      const d = normDoi(w.doi);
+      const oaKey = w.id ? "oa:" + w.id : "";
+      if ((d && keys.has("doi:" + d)) || (oaKey && keys.has(oaKey))) { dup++; return; }
+      if (d) keys.add("doi:" + d);
+      if (oaKey) keys.add(oaKey);
+      const doiUrl = d ? `https://doi.org/${d}` : "";
+      const landing = safeUrl(w.oa_url || doiUrl || (w.id ? `https://openalex.org/${w.id}` : "")) || "";
+      allResults.push({
+        id: "snowball:" + (w.id || d || added),
+        title: w.title || "(无标题)",
+        authors: w.authors || [],
+        year: Number.isFinite(+w.year) ? +w.year : null,
+        venue: w.venue || "",
+        doi: d || null,
+        abstract: "",
+        type: w.type || "paper",
+        oa_status: w.is_oa ? "gold" : "unknown",
+        citations: Number.isFinite(+w.cited_by) ? +w.cited_by : 0,
+        landing_url: landing,
+        pdf_url: "",
+        links: {},
+        sources: ["snowball"],
+        all_ids: w.id ? { openalex: w.id } : {},
+        snowball: dir,
+      });
+      added++;
+    });
+    if (added) renderResults();
+    return { added, dup };
   }
 
   /* ---------- 学校图书馆资源 ---------- */
