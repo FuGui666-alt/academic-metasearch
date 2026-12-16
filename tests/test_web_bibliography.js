@@ -22,6 +22,7 @@ class Element {
   addEventListener(type, handler) { this.listeners[type] = handler; }
   appendChild(child) { if (child.tagName === 'fragment') this.children.push(...child.children); else this.children.push(child); return child; }
   replaceChildren(...children) { this._text = ''; this._html = ''; this.children = children; }
+  insertAdjacentHTML(_position, html) { this._html = this.innerHTML + html; }
   remove() { this.removed = true; }
   click() { this.clicked = true; }
   async fire(type) { return this.listeners[type]?.({ preventDefault() {} }); }
@@ -65,6 +66,35 @@ const result = {
   results: [{ title: '<script>alert(1)</script>', authors: ['张三'], year: 2024,
     type: 'paper', oa_status: 'unknown', sources: ['local'], landing_url: 'javascript:alert(1)' }],
 };
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const searchRecord = { title: 'Search result', authors: ['Researcher'], year: 2024,
+  type: 'paper', oa_status: 'unknown', sources: ['hal'] };
+function controlledStream(s) {
+  let pending;
+  // Deliberately allow delivery after abort: an already-buffered event must also
+  // be rejected by the search identity guard, not just by fetch cancellation.
+  s.stream(() => new Promise(resolve => { pending = resolve; }));
+  return {
+    async send(event, data) {
+      assert.ok(pending, 'the search must be waiting for its next event');
+      const resolve = pending; pending = null;
+      resolve({ done: false, value: new TextEncoder().encode(
+        'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n') });
+      await settle();
+    },
+    async end() {
+      if (pending) { const resolve = pending; pending = null; resolve({ done: true }); }
+      await settle();
+    },
+  };
+}
+async function completedSearch(s, stream) {
+  s.ids.q.value = 'library';
+  await s.ids.searchForm.fire('submit'); await settle();
+  await stream.send('done', { query: 'library', total: 1, elapsed_ms: 12,
+    results: [searchRecord], sources: [] });
+  assert.equal(s.ids.bibliographyImport.disabled, false);
+}
 test('import handler renders text safely, resets filters, enables export', async () => {
   const s = setup(); await Promise.resolve();
   s.respond(result); s.ids.oaFilter.checked = true; s.ids.typeFilter.value = 'dataset';
@@ -158,4 +188,134 @@ test('all sources off sends an empty sources list, never the __none__ sentinel',
   const path = s.calls.find(c => c.path.startsWith('/api/search/stream')).path;
   assert.match(path, /(?:^|&)sources=(?:&|$)/);
   assert.doesNotMatch(path, /__none__/);
+});
+
+test('import after done keeps local records when a late OA snapshot arrives', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    await completedSearch(s, stream);
+    s.respond(result); s.ids.bibliographyText.value = 'valid local bibliography';
+    await s.ids.bibliographyImport.fire('click');
+    const status = s.ids.status.textContent;
+    await stream.send('oa', { open_count: 1, results: [{ ...searchRecord, oa_status: 'open' }] });
+    assert.equal(s.ids.results.children[0].children[0].textContent, result.results[0].title);
+    assert.equal(s.ids.status.textContent, status);
+    assert.equal(s.ids.status.innerHTML.includes('免费全文'), false);
+    assert.equal(s.calls.find(c => c.path.startsWith('/api/search/stream')).options.signal.aborted, true);
+    assert.equal(s.ids.submitBtn.disabled, false);
+  } finally { await stream.end(); }
+});
+
+test('import invalidates the old stream before awaiting the import response', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  let release;
+  try {
+    await completedSearch(s, stream);
+    s.respond(new Promise(resolve => { release = resolve; }));
+    s.ids.bibliographyText.value = 'valid local bibliography';
+    const importing = s.ids.bibliographyImport.fire('click');
+    await settle();
+    assert.equal(s.ids.submitBtn.disabled, true);
+    await stream.send('oa', { open_count: 0, results: [{ ...searchRecord, title: 'Stale OA' }] });
+    await stream.send('error', { message: 'late old search error' });
+    await stream.end();
+    const title = s.ids.results.children[0].children[0].textContent;
+    const status = s.ids.status.innerHTML;
+    const disabled = s.ids.submitBtn.disabled;
+    release(result); await importing;
+    assert.equal(title, searchRecord.title);
+    assert.doesNotMatch(status, /late old search error/);
+    assert.equal(disabled, true, 'old stream cleanup must not unlock an active import');
+    assert.equal(s.ids.results.children[0].children[0].textContent, result.results[0].title);
+    assert.equal(s.ids.submitBtn.disabled, false);
+  } finally { if (release) release(result); await stream.end(); }
+});
+
+test('failed import preserves the visible search snapshot and ignores late OA', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    await completedSearch(s, stream);
+    s.respond({ ok: false, status: 422, detail: '格式错误' });
+    s.ids.bibliographyText.value = 'invalid bibliography';
+    await s.ids.bibliographyImport.fire('click');
+    const status = s.ids.status.innerHTML;
+    await stream.send('oa', { open_count: 0, results: [{ ...searchRecord, title: 'Stale OA' }] });
+    assert.equal(s.ids.results.children[0].children[0].textContent, searchRecord.title);
+    assert.equal(s.ids.status.innerHTML, status);
+    assert.match(s.ids.bibliographyStatus.textContent, /导入失败：格式错误/);
+    assert.equal(s.ids.bibliographyImport.disabled, false);
+  } finally { await stream.end(); }
+});
+
+test('old stream completion cannot unlock a new search started after import', async () => {
+  const s = setup(); await settle(); const oldStream = controlledStream(s);
+  let newStream;
+  try {
+    await completedSearch(s, oldStream);
+    s.respond(result); s.ids.bibliographyText.value = 'valid local bibliography';
+    await s.ids.bibliographyImport.fire('click');
+    newStream = controlledStream(s);
+    s.ids.q.value = 'new query'; await s.ids.searchForm.fire('submit'); await settle();
+    await oldStream.send('error', { message: 'late old search error' });
+    await oldStream.end();
+    assert.equal(s.ids.submitBtn.disabled, true);
+    assert.equal(s.ids.bibliographyImport.disabled, true);
+    assert.doesNotMatch(s.ids.status.innerHTML, /late old search error/);
+    await newStream.send('done', { total: 1, elapsed_ms: 12, sources: [],
+      results: [{ ...searchRecord, title: 'New search result' }] });
+    assert.equal(s.ids.results.children[0].children[0].textContent, 'New search result');
+  } finally { await oldStream.end(); if (newStream) await newStream.end(); }
+});
+
+test('OA still updates a completed search when no bibliography import intervenes', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    await completedSearch(s, stream);
+    await stream.send('oa', { open_count: 1, results: [{ ...searchRecord, title: 'Enriched search result', oa_status: 'open' }] });
+    assert.equal(s.ids.results.children[0].children[0].textContent, 'Enriched search result');
+    assert.match(s.ids.status.innerHTML, /免费全文/);
+    assert.equal(s.calls.find(c => c.path.startsWith('/api/search/stream')).options.signal.aborted, false);
+  } finally { await stream.end(); }
+});
+
+test('AbortError from the old reader cannot clear an import in progress', async () => {
+  const s = setup(); await settle();
+  let sent = false, release;
+  s.stream(() => {
+    if (!sent) {
+      sent = true;
+      return Promise.resolve({ done: false, value: new TextEncoder().encode(
+        'event: done\ndata: ' + JSON.stringify({ total: 1, elapsed_ms: 12,
+          results: [searchRecord], sources: [] }) + '\n\n') });
+    }
+    const signal = s.calls.find(c => c.path.startsWith('/api/search/stream')).options.signal;
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+      const error = new Error('search aborted'); error.name = 'AbortError'; reject(error);
+    }, { once: true }));
+  });
+  s.ids.q.value = 'library'; await s.ids.searchForm.fire('submit'); await settle();
+  s.respond(new Promise(resolve => { release = resolve; }));
+  s.ids.bibliographyText.value = 'valid bibliography';
+  const importing = s.ids.bibliographyImport.fire('click');
+  await settle();
+  const disabled = s.ids.submitBtn.disabled; const status = s.ids.status.innerHTML;
+  release(result); await importing;
+  assert.equal(disabled, true);
+  assert.doesNotMatch(status, /检索失败|search aborted/);
+  assert.equal(s.ids.results.children[0].children[0].textContent, result.results[0].title);
+  assert.equal(s.ids.submitBtn.disabled, false);
+});
+
+test('oversized input rejected locally leaves the current OA stream active', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    await completedSearch(s, stream);
+    s.ids.bibliographyText.value = 'x'.repeat(1024 * 1024 + 1);
+    await s.ids.bibliographyImport.fire('click');
+    assert.match(s.ids.bibliographyStatus.textContent, /超过 1 MiB/);
+    assert.equal(s.calls.some(c => c.path === '/api/bibliography/import'), false);
+    assert.equal(s.calls.find(c => c.path.startsWith('/api/search/stream')).options.signal.aborted, false);
+    await stream.send('oa', { open_count: 0, results: [{ ...searchRecord, title: 'Still active' }] });
+    assert.equal(s.ids.results.children[0].children[0].textContent, 'Still active');
+  } finally { await stream.end(); }
 });
