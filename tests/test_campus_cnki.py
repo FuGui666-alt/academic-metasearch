@@ -175,3 +175,71 @@ class TestNoNetworkGuards:
     def test_download_rejects_empty_url(self):
         outcome = asyncio.run(cnki.download(""))
         assert outcome["ok"] is False
+
+
+class _FakeResp:
+    def __init__(self, status=200, text="", url="https://kns.cnki.net/kns8s/defaultresult/index"):
+        self.status_code = status
+        self.text = text
+        self.url = url
+
+
+class TestSearchFlow:
+    """search() 的两步请求与风控降级（假客户端，不联网）。"""
+
+    def _patch(self, monkeypatch, get_resp, post_resp=None):
+        calls = []
+
+        class FakeClient:
+            def __init__(self, *a, **k):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def get(self, url):
+                calls.append(("GET", url))
+                return get_resp
+
+            async def post(self, url, data=None, headers=None):
+                calls.append(("POST", url))
+                assert post_resp is not None, "被拦截后不应再发 POST"
+                return post_resp
+
+        monkeypatch.setattr(cnki.httpx, "AsyncClient", FakeClient)
+        return calls
+
+    def test_verify_on_first_get_stops_before_post(self, monkeypatch):
+        calls = self._patch(monkeypatch, _FakeResp(
+            text="<html>请完成滑块验证 captcha</html>",
+            url="https://kns.cnki.net/verify/home?captchaType=blockPuzzle"))
+        out = asyncio.run(cnki.search("土壤水分"))
+        assert out["ok"] is False
+        assert [c[0] for c in calls] == ["GET"]  # 立即停止，不发第二步
+        assert "浏览器" in out["error"]
+        assert out["links"]["carsi"]
+
+    def test_403_verify_body_gives_browser_hint(self, monkeypatch):
+        self._patch(monkeypatch, _FakeResp(text="<html>ok</html>"),
+                    _FakeResp(status=403, text='{"code":-403,"message":"https://kns.cnki.net/verify/home?captchaType=blockPuzzle"}'))
+        out = asyncio.run(cnki.search("土壤水分"))
+        assert out["ok"] is False
+        assert "滑块验证" in out["error"] and "浏览器" in out["error"]
+        assert out["links"]["cnki_search"]
+
+    def test_plain_403_keeps_http_message(self, monkeypatch):
+        self._patch(monkeypatch, _FakeResp(text="<html>ok</html>"),
+                    _FakeResp(status=403, text="forbidden"))
+        out = asyncio.run(cnki.search("土壤水分"))
+        assert out["error"] == "知网返回 HTTP 403"
+
+    def test_success_path(self, monkeypatch):
+        self._patch(monkeypatch, _FakeResp(text="<html>ok</html>"),
+                    _FakeResp(text=_read("cnki_search.html")))
+        out = asyncio.run(cnki.search("储粮霉变", limit=5))
+        assert out["ok"] is True
+        assert out["count"] == 3
+        assert out["results"][0]["title"] == "储粮霉变无损检测技术研究进展"

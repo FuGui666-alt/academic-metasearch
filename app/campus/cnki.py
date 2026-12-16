@@ -31,8 +31,8 @@ from typing import Any
 
 import httpx
 
-from ..models import PaperRecord
 from ..connectors.base import school_library_url
+from ..models import PaperRecord
 
 CNKI_BASE = "https://kns.cnki.net"
 CNKI_SEARCH_PAGE = f"{CNKI_BASE}/kns8s/defaultresult/index"
@@ -359,7 +359,21 @@ async def search(query: str, limit: int = MAX_PAGE_SIZE) -> dict[str, Any]:
             headers=BASE_HEADERS, timeout=REQUEST_TIMEOUT, follow_redirects=True
         ) as client:
             # 第 1 次请求：建立会话，校园网内会自动获得机构授权 Cookie。
-            await client.get(CNKI_SEARCH_PAGE)
+            # 若风控直接返回验证页，按硬限制第 4 条立即停止，不发第 2 次请求。
+            first = await client.get(CNKI_SEARCH_PAGE)
+            first_block = detect_block(first.text, str(first.url))
+            if first_block:
+                return {
+                    "ok": False,
+                    "query": q,
+                    "count": 0,
+                    "results": [],
+                    "error": (
+                        f"{first_block}；知网要求在你的浏览器里完成验证"
+                        "（校园网内程序请求也可能被风控拦截），请点下方链接检索"
+                    ),
+                    "links": links,
+                }
             # 第 2 次请求：检索接口，只取第 1 页。
             resp = await client.post(CNKI_SEARCH_API, data=post_data, headers=headers)
     except httpx.HTTPError as exc:
@@ -373,12 +387,20 @@ async def search(query: str, limit: int = MAX_PAGE_SIZE) -> dict[str, Any]:
         }
 
     if resp.status_code != 200:
+        body_head = (resp.text or "")[:2000].lower()
+        if "verify" in body_head or "captcha" in body_head:
+            err = (
+                "知网风控要求浏览器滑块验证（程序请求不被接受，校园网内也一样）；"
+                "请点下方链接在你自己的浏览器里检索"
+            )
+        else:
+            err = f"知网返回 HTTP {resp.status_code}"
         return {
             "ok": False,
             "query": q,
             "count": 0,
             "results": [],
-            "error": f"知网返回 HTTP {resp.status_code}",
+            "error": err,
             "links": links,
         }
 
