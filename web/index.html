@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>学术元搜索</title>
-<link rel="stylesheet" href="/static/style.css?v=20261217a">
+<link rel="stylesheet" href="/static/style.css?v=20261217b">
 </head>
 <body>
 <header class="topbar">
@@ -29,6 +29,12 @@
         <option value="10">10 条</option>
         <option value="20" selected>20 条</option>
         <option value="50">50 条</option>
+      </select>
+    </label>
+    <label class="limit-picker" title="去重策略：严格=按 DOI/标识符精确合并；作品级=同标题+首作者+年份的不同版本也合并">去重
+      <select id="dedupSelect">
+        <option value="strict" selected>严格</option>
+        <option value="work">作品级</option>
       </select>
     </label>
     <button type="submit" id="submitBtn">检索</button>
@@ -125,6 +131,6 @@
   元数据来自各公开学术 API，仅索引题录与摘要。全文获取请通过 DOI 或原文链接。
 </footer>
 
-<script src="/static/app.js?v=20261217a"></script>
+<script src="/static/app.js?v=20261217b"></script>
 </body>
 </html>

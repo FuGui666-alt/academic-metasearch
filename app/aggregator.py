@@ -106,7 +106,8 @@ class IncrementalMerger:
     实测 280 条高相似记录 < 0.1s，可接受。
     """
 
-    def __init__(self):
+    def __init__(self, policy: str = "strict"):
+        self._policy = policy
         self._records: list[PaperRecord] = []
         self._items: list[MergedRecord] = []
         # 以下索引由 _rebuild_indexes 派生，供 _find_match / 调试使用
@@ -127,7 +128,7 @@ class IncrementalMerger:
         seen_before = set(self._seen)
 
         self._records.extend(records)
-        self._items = merge(self._records)
+        self._items = merge(self._records, self._policy)
         self._rebuild_indexes()
 
         new_members = [self._members(m) for m in self._items]
@@ -201,11 +202,12 @@ class Aggregator:
     # ---------- 一次性返回（原有行为） ----------
     @staticmethod
     def _cache_key(
-        query: str, limit_per_source: int, names: list[str], enrich_oa: bool
+        query: str, limit_per_source: int, names: list[str], enrich_oa: bool,
+        dedup_policy: str = "strict",
     ) -> str:
-        """缓存键：参数不同不得串味，OA 是否增强也必须算进键里。"""
+        """缓存键：参数不同不得串味，OA 是否增强、去重策略也必须算进键里。"""
         return TTLCache.make_key(
-            query, limit_per_source, ",".join(names), bool(enrich_oa)
+            query, limit_per_source, ",".join(names), bool(enrich_oa), dedup_policy
         )
 
     async def search(
@@ -214,6 +216,7 @@ class Aggregator:
         limit_per_source: int = 20,
         sources: list[str] | None = None,
         enrich_oa: bool = False,
+        dedup_policy: str = "strict",
     ) -> SearchOutcome:
         names, unknown, skipped = self._resolve_sources(query, sources)
         outcome = SearchOutcome(query=query)
@@ -231,7 +234,7 @@ class Aggregator:
             )
 
         # 缓存命中：直接复用上次的全量结果（深拷贝，避免污染缓存）
-        cache_key = self._cache_key(query, limit_per_source, names, enrich_oa)
+        cache_key = self._cache_key(query, limit_per_source, names, enrich_oa, dedup_policy)
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
             results, src_stats, elapsed_ms, enriched = cached
@@ -248,7 +251,7 @@ class Aggregator:
         if task is None:
             task = asyncio.create_task(
                 self._search_uncached(
-                    cache_key, query, limit_per_source, names, enrich_oa
+                    cache_key, query, limit_per_source, names, enrich_oa, dedup_policy
                 ),
                 name="search:" + cache_key,
             )
@@ -271,13 +274,14 @@ class Aggregator:
         query: str,
         limit_per_source: int,
         names: list[str],
+        dedup_policy: str = "strict",
     ) -> SearchOutcome:
         """未增强的基础结果（oa=false 键），带自己的缓存与 singleflight。
 
         OA 增强版本复用这里的结果：无论先请求 oa=true 还是 oa=false，14 个
         上游都只打一遍。
         """
-        base_key = self._cache_key(query, limit_per_source, names, False)
+        base_key = self._cache_key(query, limit_per_source, names, False, dedup_policy)
         cached = SEARCH_CACHE.get(base_key)
         if cached is not None:
             results, src_stats, elapsed_ms, _ = cached
@@ -290,7 +294,7 @@ class Aggregator:
         if task is None:
             task = asyncio.create_task(
                 self._search_uncached(
-                    base_key, query, limit_per_source, names, False
+                    base_key, query, limit_per_source, names, False, dedup_policy
                 ),
                 name="search:" + base_key,
             )
@@ -305,6 +309,7 @@ class Aggregator:
         limit_per_source: int,
         names: list[str],
         enrich_oa: bool = False,
+        dedup_policy: str = "strict",
     ) -> SearchOutcome:
         """真正的全量扇出（singleflight 的飞行任务本体）。
 
@@ -319,7 +324,7 @@ class Aggregator:
             t0 = time.perf_counter()
             if enrich_oa:
                 outcome = await self._base_outcome(
-                    query, limit_per_source, names
+                    query, limit_per_source, names, dedup_policy
                 )
             else:
                 # 共享任务和缓存只包含实际查询源；未知/跳过源由各请求自行构造。
@@ -337,7 +342,7 @@ class Aggregator:
                         for res in await asyncio.gather(*tasks):
                             outcome.sources.append(res[0])
                             all_records.extend(res[1])
-                outcome.results = rank_results(merge(all_records))
+                outcome.results = rank_results(merge(all_records, dedup_policy))
 
             if enrich_oa and outcome.results:
                 from .enrich import OaEnricher, apply_enrichment
@@ -373,6 +378,7 @@ class Aggregator:
         limit_per_source: int = 20,
         sources: list[str] | None = None,
         enrich_oa: bool = True,
+        dedup_policy: str = "strict",
     ) -> AsyncIterator[dict]:
         """逐个产出事件字典，由上层转成 SSE。"""
         from .enrich import OaEnricher, apply_enrichment
@@ -383,7 +389,7 @@ class Aggregator:
         # 缓存命中：直接把上次的最终结果当 done 事件推出（含各源统计），
         # elapsed_ms 沿用原始检索耗时，保持状态栏数字有意义。
         cache_key = self._cache_key(
-            query, limit_per_source, names, enrich_oa
+            query, limit_per_source, names, enrich_oa, dedup_policy
         )
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
@@ -451,7 +457,7 @@ class Aggregator:
                 },
             }
 
-        merger = IncrementalMerger()
+        merger = IncrementalMerger(dedup_policy)
         source_stats: list[SourceResult] = [
             SourceResult(name=n, label=n, ok=False, error="未知数据源")
             for n in unknown

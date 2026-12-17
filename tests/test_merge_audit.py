@@ -93,3 +93,48 @@ def test_best_source_rank_uses_members():
     ]))
     assert out[0].record.extra["_best_source_rank"] == 2
     assert out[0].record.extra["_source_boost"] == 0.08
+
+
+def test_strict_keeps_different_doi_versions_separate():
+    recs = [
+        _rec("datacite", "10.5281/zenodo.100", doi="10.5281/zenodo.100",
+             title="A reproducible dataset for catalysis", authors=("Li, Na",), year=2024),
+        _rec("datacite", "10.5281/zenodo.200", doi="10.5281/zenodo.200",
+             title="A reproducible dataset for catalysis", authors=("Li, Na",), year=2024),
+    ]
+    assert len(merge(recs, policy="strict")) == 2
+
+
+def test_work_merges_same_title_author_year_across_doi():
+    recs = [
+        _rec("datacite", "10.5281/zenodo.100", doi="10.5281/zenodo.100",
+             title="A reproducible dataset for catalysis", authors=("Li, Na",), year=2024),
+        _rec("datacite", "10.5281/zenodo.200", doi="10.5281/zenodo.200",
+             title="A reproducible dataset for catalysis", authors=("Li, Na",), year=2024),
+    ]
+    out = merge(recs, policy="work")
+    assert len(out) == 1
+    assert out[0].merge_rule == "work_key"
+    assert {m["doi"] for m in out[0].members} == {"10.5281/zenodo.100", "10.5281/zenodo.200"}
+
+
+def test_work_requires_author_and_year():
+    # 缺作者或缺年份不聚类，避免误并（用合法 DOI 让 strict 先按 DOI 分开）
+    recs = [
+        _rec("crossref", "10.1234/a", doi="10.1234/a", title="Survey of methods", authors=(), year=2024),
+        _rec("openalex", "W1", doi="10.1234/b", title="Survey of methods", authors=(), year=2024),
+    ]
+    assert len(merge(recs, policy="work")) == 2
+    recs2 = [
+        _rec("crossref", "10.1234/a", doi="10.1234/a", title="Survey of methods", authors=("Li, Na",), year=None),
+        _rec("openalex", "W1", doi="10.1234/b", title="Survey of methods", authors=("Li, Na",), year=None),
+    ]
+    assert len(merge(recs2, policy="work")) == 2
+
+
+def test_work_does_not_merge_different_authors():
+    recs = [
+        _rec("crossref", "10.1/a", doi="10.1/a", title="Editorial", authors=("Li, Na",), year=2024),
+        _rec("openalex", "W1", doi="10.1/b", title="Editorial", authors=("Wang, Fang",), year=2024),
+    ]
+    assert len(merge(recs, policy="work")) == 2

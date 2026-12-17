@@ -70,7 +70,7 @@ def _completeness(rec: PaperRecord) -> int:
     return score
 
 
-def merge(records: list[PaperRecord]) -> list[MergedRecord]:
+def merge(records: list[PaperRecord], policy: str = "strict") -> list[MergedRecord]:
     """按去重键合并多源结果。
 
     规则：
@@ -79,6 +79,11 @@ def merge(records: list[PaperRecord]) -> list[MergedRecord]:
       3. 主记录选「元数据最完整」的那条，平局时按源优先级；
       4. 缺失字段用其它源补齐；
       5. 记录所有命中来源与各源自有 id。
+
+    policy="work"（可选，默认 strict 不启用）：在严格合并之后再做一层
+    「作品级聚类」——归一标题完全相同 + 首作者姓相同 + 年份相同的记录，
+    即使 DOI 不同也合并（同一作品的不同版本/预印本与正式版）。带通用标题
+    与短标题护栏，且要求标题/作者/年份三者俱全才聚类，避免误并不同作品。
 
     输入先按稳定键排序：同一批结果无论来自哪个源的先返回顺序，分组结果一致。
     否则「先到哪条记录，就以哪条为锚做模糊比较」，同一组数据会因到达顺序
@@ -101,7 +106,52 @@ def merge(records: list[PaperRecord]) -> list[MergedRecord]:
             rule = "identifier_union"
         merged.append(_combine(group, rule=rule))
 
-    return _fuzzy_pass(merged)
+    result = _fuzzy_pass(merged)
+    if policy == "work":
+        result = _work_pass(result)
+    return result
+
+
+def _work_pass(items: list[MergedRecord]) -> list[MergedRecord]:
+    """作品级聚类：归一标题完全相同 + 首作者姓相同 + 年份相同则跨 DOI 合并。
+
+    仅在 strict 合并之后运行。三者缺一不可（标题/作者/年份任一缺失就不聚类），
+    通用/短标题靠「首作者姓必须相同」护栏区分。合并规则记为 work_key，
+    成员明细保留各版本自己的 DOI，便于复核「为什么这几条被并成一件作品」。
+    """
+    buckets: dict[tuple[str, str, int], list[MergedRecord]] = {}
+    unkeyed: list[MergedRecord] = []
+    for it in items:
+        rec = it.record
+        title = normalize_title(rec.title)
+        surname = _surname_key(first_author_surname(rec.authors))
+        year = rec.year
+        if not title or not surname or year is None:
+            unkeyed.append(it)
+            continue
+        buckets.setdefault((title, surname, year), []).append(it)
+
+    result: list[MergedRecord] = []
+    for group in buckets.values():
+        if len(group) == 1:
+            result.append(group[0])
+            continue
+        combined = _combine([g.record for g in group], rule="work_key")
+        member_list: list[dict] = []
+        sources: list[str] = []
+        all_ids: dict[str, str] = {}
+        for g in group:
+            member_list.extend(g.members or [_member(g.record)])
+            for s in g.sources:
+                if s not in sources:
+                    sources.append(s)
+            all_ids.update(g.all_ids)
+        combined.members = member_list
+        combined.sources = sorted(sources, key=lambda s: (_priority(s), s))
+        combined.all_ids = all_ids
+        result.append(combined)
+    result.extend(unkeyed)
+    return result
 
 
 def _identifier_union(buckets: dict[str, list[PaperRecord]]) -> list[list[PaperRecord]]:

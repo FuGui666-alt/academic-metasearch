@@ -95,6 +95,11 @@ class ZenodoConnector(BaseConnector):
                         candidate = fl.get("self") or fl.get("download")
                         fulltext = candidate if isinstance(candidate, str) else None
 
+            conceptdoi = w.get("conceptdoi") or md.get("conceptdoi")
+            extra = {}
+            if isinstance(conceptdoi, str) and conceptdoi:
+                extra["conceptdoi"] = conceptdoi
+
             out.append(
                 PaperRecord(
                     source=self.name,
@@ -113,6 +118,7 @@ class ZenodoConnector(BaseConnector):
                     landing_url=landing,
                     score=self.normalize_score(i),
                     rank=i,
+                    extra=extra,
                 )
             )
             if len(out) >= limit:

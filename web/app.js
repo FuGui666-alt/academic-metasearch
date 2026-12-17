@@ -212,6 +212,10 @@
     const limitSelect = document.getElementById("limitSelect");
     const limit = limitSelect && limitSelect.value ? limitSelect.value : "20";
     const params = new URLSearchParams({ q, limit });
+    const dedupSelect = document.getElementById("dedupSelect");
+    if (dedupSelect && dedupSelect.value && dedupSelect.value !== "strict") {
+      params.set("dedup", dedupSelect.value);
+    }
     const enabledNames = [...document.querySelectorAll(".chip.on")]
       .map((c) => c.dataset.source)
       .filter(Boolean);

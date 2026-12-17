@@ -54,9 +54,10 @@ function setup() {
     'schoolPanel', 'schoolToggleBtn', 'schoolStatus', 'schoolTags', 'schoolSearch', 'schoolGrid', 'schoolOpen',
     'campusPanel', 'campusQuery', 'campusSearchBtn', 'campusStatus', 'campusResults', 'campusLinks',
     'historyPanel', 'historyList', 'historyStatus', 'historyClearBtn', 'compareWrap', 'compareOnly',
-    'aiScoreBtn',
+    'aiScoreBtn', 'dedupSelect', 'limitSelect',
   ].map(id => [id, new Element()]));
   ids.sortBy.value = 'score'; ids.bibliographyFormat.value = 'auto';
+  ids.dedupSelect.value = 'strict'; ids.limitSelect.value = '20';
   ids.bibliographyExportFormat.value = 'bibtex'; ids.bibliographyExport.disabled = true;
   const created = [], calls = [], blobs = [];
   let response, error, readStream;
@@ -212,6 +213,20 @@ test('all sources off sends an empty sources list, never the __none__ sentinel',
   const path = s.calls.find(c => c.path.startsWith('/api/search/stream')).path;
   assert.match(path, /(?:^|&)sources=(?:&|$)/);
   assert.doesNotMatch(path, /__none__/);
+});
+
+test('dedup toggle: work sends dedup=work, strict omits it', async () => {
+  const a = setup(); await new Promise(resolve => setImmediate(resolve));
+  a.ids.q.value = 'catalysis';
+  await a.ids.searchForm.fire('submit');
+  const strictPath = a.calls.find(c => c.path.startsWith('/api/search/stream')).path;
+  assert.doesNotMatch(strictPath, /dedup=/);
+  const b = setup(); await new Promise(resolve => setImmediate(resolve));
+  b.ids.dedupSelect.value = 'work';
+  b.ids.q.value = 'catalysis';
+  await b.ids.searchForm.fire('submit');
+  const workPath = b.calls.find(c => c.path.startsWith('/api/search/stream')).path;
+  assert.match(workPath, /(?:^|[?&])dedup=work(?:&|$)/);
 });
 
 test('import after done keeps local records when a late OA snapshot arrives', async () => {

@@ -103,6 +103,18 @@ class DataCiteConnector(BaseConnector):
                     oa = OaStatus.OPEN
                     break
 
+            related = attr.get("relatedIdentifiers") or []
+            related_ev = []
+            if isinstance(related, list):
+                for rel in related:
+                    if isinstance(rel, dict) and isinstance(rel.get("relatedIdentifier"), str):
+                        related_ev.append({
+                            "id": rel["relatedIdentifier"],
+                            "type": rel.get("relatedIdentifierType"),
+                            "relation": rel.get("relationType"),
+                        })
+            extra = {"related_identifiers": related_ev} if related_ev else {}
+
             out.append(
                 PaperRecord(
                     source=self.name,
@@ -120,6 +132,7 @@ class DataCiteConnector(BaseConnector):
                     landing_url=(f"https://doi.org/{doi}" if doi else url),
                     score=self.normalize_score(i),
                     rank=i,
+                    extra=extra,
                 )
             )
             if len(out) >= limit:
