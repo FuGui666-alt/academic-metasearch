@@ -78,6 +78,47 @@ class SourceResult:
     error: str | None = None
     # 中文查询下按规则主动跳过（不是失败）。前端单独展示，不计入失败数。
     skipped: bool = False
+    # 结构化失败状态：HTTP 状态码、错误类别、尝试次数（含有限重试）
+    http_status: int | None = None
+    error_class: str = ""
+    attempts: int = 1
+
+
+# 各源最近一次健康状态（内存表，进程级）：last_success_at 用于解释
+# 「为什么本次是 11 个成功源而不是 12 个」，不伪造成功。
+_SOURCE_HEALTH: dict[str, dict] = {}
+
+
+def _record_health(name: str, ok: bool, attempts: int = 1,
+                   http_status: int | None = None, error_class: str = "",
+                   error: str = "") -> None:
+    import time as _t
+    h = _SOURCE_HEALTH.setdefault(name, {})
+    h["attempts"] = attempts
+    h["http_status"] = http_status
+    h["error_class"] = error_class
+    h["error"] = error
+    h["last_attempt_at"] = int(_t.time())
+    if ok:
+        h["last_success_at"] = int(_t.time())
+        h["error"] = ""
+        h["error_class"] = ""
+
+
+def source_health() -> dict[str, dict]:
+    return {k: dict(v) for k, v in _SOURCE_HEALTH.items()}
+
+
+def _is_transient(exc: Exception) -> bool:
+    """仅瞬态错误值得重试：429/503、超时、传输层错误。
+
+    403、DBLP 反爬（非 JSON 的 ValueError）等不重试——重试无意义且增加上游压力。
+    """
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (429, 503)
+    return isinstance(exc, httpx.TransportError)
 
 
 @dataclass
@@ -453,7 +494,9 @@ class Aggregator:
                     "sources": [
                         {"name": s.name, "label": s.label, "ok": s.ok,
                          "count": s.count, "elapsed_ms": s.elapsed_ms,
-                         "error": s.error, "skipped": s.skipped}
+                         "error": s.error, "skipped": s.skipped,
+                         "http_status": s.http_status, "error_class": s.error_class,
+                         "attempts": s.attempts}
                         for s in src_stats
                     ],
                 },
@@ -532,6 +575,8 @@ class Aggregator:
                             "name": stat.name, "label": stat.label, "ok": stat.ok,
                             "count": stat.count, "elapsed_ms": stat.elapsed_ms,
                             "error": stat.error, "skipped": stat.skipped,
+                            "http_status": stat.http_status, "error_class": stat.error_class,
+                            "attempts": stat.attempts,
                         }}
 
                         if records:
@@ -656,26 +701,37 @@ class Aggregator:
     ) -> tuple[SourceResult, list[PaperRecord]]:
         t0 = time.perf_counter()
         eff_timeout = getattr(cls, "timeout", self.timeout) or self.timeout
-        try:
-            conn = cls(client)
-            records = await asyncio.wait_for(conn.search(query, limit), timeout=eff_timeout)
-            elapsed = int((time.perf_counter() - t0) * 1000)
-            return (
-                SourceResult(name=cls.name, label=cls.label, ok=True,
-                             count=len(records), elapsed_ms=elapsed),
-                records,
-            )
-        except TimeoutError:
-            return (
-                SourceResult(name=cls.name, label=cls.label, ok=False,
-                             elapsed_ms=int((time.perf_counter() - t0) * 1000),
-                             error=f"超时（>{eff_timeout:.0f}s）"),
-                [],
-            )
-        except Exception as e:
-            return (
-                SourceResult(name=cls.name, label=cls.label, ok=False,
-                             elapsed_ms=int((time.perf_counter() - t0) * 1000),
-                             error=redact_secrets(f"{type(e).__name__}: {e}")),
-                [],
-            )
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                conn = cls(client)
+                records = await asyncio.wait_for(conn.search(query, limit), timeout=eff_timeout)
+                elapsed = int((time.perf_counter() - t0) * 1000)
+                _record_health(cls.name, ok=True, attempts=attempts, http_status=200)
+                return (
+                    SourceResult(name=cls.name, label=cls.label, ok=True,
+                                 count=len(records), elapsed_ms=elapsed,
+                                 attempts=attempts, http_status=200),
+                    records,
+                )
+            except Exception as e:  # noqa: BLE001 - 连接器异常异构，须统一降级为结构化状态而非整次失败
+                error_class = type(e).__name__
+                http_status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                if isinstance(e, TimeoutError):
+                    error = f"超时（>{eff_timeout:.0f}s）"
+                else:
+                    error = redact_secrets(f"{error_class}: {e}")
+                # 仅瞬态错误退避重试一次；403/反爬/其它 4xx 不重试
+                if attempts < 2 and _is_transient(e):
+                    await asyncio.sleep(0.5)
+                    continue
+                elapsed = int((time.perf_counter() - t0) * 1000)
+                _record_health(cls.name, ok=False, attempts=attempts,
+                               http_status=http_status, error_class=error_class, error=error)
+                return (
+                    SourceResult(name=cls.name, label=cls.label, ok=False,
+                                 elapsed_ms=elapsed, error=error, attempts=attempts,
+                                 http_status=http_status, error_class=error_class),
+                    [],
+                )

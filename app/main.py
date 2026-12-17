@@ -121,6 +121,9 @@ async def static_file(filename: str):
 
 @app.get("/api/sources")
 async def api_sources():
+    from .aggregator import source_health
+
+    health = source_health()
     return {
         "sources": [
             {
@@ -128,6 +131,7 @@ async def api_sources():
                 "label": c.label,
                 "entity_type": c.entity_type,
                 "enabled": c.enabled,
+                "last_success_at": health.get(c.name, {}).get("last_success_at"),
             }
             for c in REGISTRY.values()
         ]
@@ -172,6 +176,9 @@ async def api_search(
                     "elapsed_ms": s.elapsed_ms,
                     "error": s.error,
                     "skipped": s.skipped,
+                    "http_status": s.http_status,
+                    "error_class": s.error_class,
+                    "attempts": s.attempts,
                 }
                 for s in outcome.sources
             ],
@@ -265,6 +272,7 @@ async def health():
     只返回 status=ok 时，用户排查「为什么开放获取标记全空」得去看日志；
     这里直接把占位邮箱、无可用数据源这类问题变成可读告警。
     """
+    from .aggregator import source_health
     from .cache import SEARCH_CACHE
     from .connectors.base import is_placeholder_email
 
@@ -290,6 +298,7 @@ async def health():
         "connectors": len(REGISTRY),
         "enabled_sources": enabled,
         "cache": SEARCH_CACHE.stats(),
+        "source_health": source_health(),
         "warnings": warnings,
     }
 
