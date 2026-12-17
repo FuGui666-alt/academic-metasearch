@@ -160,6 +160,7 @@ async def api_search(
             "elapsed_ms": outcome.elapsed_ms,
             "total": len(outcome.results),
             "enriched": outcome.enriched,
+            "run_id": outcome.run_id,
             "sources": [
                 {
                     "name": s.name,
@@ -393,12 +394,14 @@ async def api_history_save(request: Request):
         return [x for x in value if isinstance(x, str)][:cap]
 
     params = body.get("params")
+    run_id = body.get("run_id")
     entry = history.add_entry(
         query,
         params if isinstance(params, dict) else {},
         _str_list(body.get("dois")),
         _str_list(body.get("openalex")),
         body.get("count") if isinstance(body.get("count"), int) else 0,
+        run_id if isinstance(run_id, str) else "",
     )
     return entry
 
@@ -416,6 +419,37 @@ async def api_history_clear():
 
     history.clear()
     return {"ok": True}
+
+
+@app.get("/api/runs")
+async def api_runs_list():
+    from . import runs
+
+    return {"runs": runs.list_runs()}
+
+
+@app.get("/api/runs/{run_id}")
+async def api_runs_get(run_id: str):
+    from . import runs
+
+    manifest = runs.get_manifest(run_id)
+    if manifest is None:
+        raise HTTPException(404, "证据包不存在或已过期")
+    return manifest
+
+
+@app.get("/api/runs/{run_id}/zip")
+async def api_runs_zip(run_id: str):
+    from . import runs
+
+    data = runs.export_zip(run_id)
+    if data is None:
+        raise HTTPException(404, "证据包不存在或已过期")
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="run-{run_id}.zip"'},
+    )
 
 
 @app.get("/api/ai/config")

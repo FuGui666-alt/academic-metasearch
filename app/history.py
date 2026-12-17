@@ -45,7 +45,8 @@ def _norm_doi(d: Any) -> str:
     return s
 
 
-def add_entry(query: str, params: dict | None, dois: list, openalex_ids: list, count: int) -> dict | None:
+def add_entry(query: str, params: dict | None, dois: list, openalex_ids: list, count: int,
+              run_id: str = "") -> dict | None:
     q = (query or "").strip()[:300]
     if not q:
         return None
@@ -58,6 +59,7 @@ def add_entry(query: str, params: dict | None, dois: list, openalex_ids: list, c
         "dois": sorted({_norm_doi(d) for d in dois if _norm_doi(d)})[:MAX_IDS],
         "openalex": sorted({str(i) for i in openalex_ids if i})[:MAX_IDS],
         "count": int(count or 0),
+        "run_id": run_id if isinstance(run_id, str) else "",
     }
     entries = _load()
     # 同查询同参数：刷新时间与标识符并置顶，不产生重复条目

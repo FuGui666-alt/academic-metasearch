@@ -65,6 +65,7 @@ function setup() {
     getElementById: id => ids[id], body: new Element('body'),
     addEventListener() {},
     createElement: tag => { const node = new Element(tag); created.push(node); return node; },
+    createTextNode: text => { const n = new Element('#text'); n.textContent = text; return n; },
     createDocumentFragment: () => new Element('fragment'),
     querySelectorAll: () => ids.sourcesBar.children.filter(c => c.className.split(' ').includes('on')),
   };
@@ -227,6 +228,22 @@ test('dedup toggle: work sends dedup=work, strict omits it', async () => {
   await b.ids.searchForm.fire('submit');
   const workPath = b.calls.find(c => c.path.startsWith('/api/search/stream')).path;
   assert.match(workPath, /(?:^|[?&])dedup=work(?:&|$)/);
+});
+
+test('done with run_id shows an evidence-pack zip link and saves run_id to history', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    s.respond({ ok: true });
+    s.ids.q.value = 'catalysis';
+    await s.ids.searchForm.fire('submit'); await settle();
+    await stream.send('done', { query: 'catalysis', total: 1, elapsed_ms: 12,
+      run_id: '20261217-120000-abc123', results: [searchRecord], sources: [] });
+    const link = s.created.find(n => (n.className || '').split(' ').includes('run-zip'));
+    assert.ok(link, 'status must offer an evidence-pack download');
+    assert.equal(link.href, '/api/runs/20261217-120000-abc123/zip');
+    const save = s.calls.find(c => c.path === '/api/history' && c.options?.method === 'POST');
+    assert.equal(JSON.parse(save.options.body).run_id, '20261217-120000-abc123');
+  } finally { await stream.end(); }
 });
 
 test('import after done keeps local records when a late OA snapshot arrives', async () => {

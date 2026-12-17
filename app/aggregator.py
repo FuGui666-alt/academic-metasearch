@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import runs
 from .cache import SEARCH_CACHE, TTLCache
 from .connectors import REGISTRY
 from .connectors.base import get_shared_client
@@ -86,6 +87,18 @@ class SearchOutcome:
     sources: list[SourceResult] = field(default_factory=list)
     elapsed_ms: int = 0
     enriched: int = 0
+    run_id: str = ""
+
+
+# cache_key → run_id：缓存命中时复用同一次检索的证据包，不重复落盘。
+_RUN_ID_BY_KEY: dict[str, str] = {}
+
+
+def _remember_run(cache_key: str, run_id: str) -> None:
+    _RUN_ID_BY_KEY[cache_key] = run_id
+    if len(_RUN_ID_BY_KEY) > runs.MAX_RUNS * 4:
+        for k in list(_RUN_ID_BY_KEY)[: runs.MAX_RUNS]:
+            _RUN_ID_BY_KEY.pop(k, None)
 
 
 class IncrementalMerger:
@@ -242,6 +255,7 @@ class Aggregator:
             outcome.sources.extend(src_stats)
             outcome.elapsed_ms = elapsed_ms
             outcome.enriched = enriched
+            outcome.run_id = _RUN_ID_BY_KEY.get(cache_key, "")
             return outcome
 
         # singleflight（N2）：并发相同查询共享同一个扇出任务。缓存只在
@@ -287,7 +301,7 @@ class Aggregator:
             results, src_stats, elapsed_ms, _ = cached
             return SearchOutcome(
                 query=query, results=results, sources=list(src_stats),
-                elapsed_ms=elapsed_ms,
+                elapsed_ms=elapsed_ms, run_id=_RUN_ID_BY_KEY.get(base_key, ""),
             )
 
         task = self._inflight.get(base_key)
@@ -322,6 +336,7 @@ class Aggregator:
         """
         try:
             t0 = time.perf_counter()
+            raw_for_run: list[PaperRecord] = []
             if enrich_oa:
                 outcome = await self._base_outcome(
                     query, limit_per_source, names, dedup_policy
@@ -343,6 +358,7 @@ class Aggregator:
                             outcome.sources.append(res[0])
                             all_records.extend(res[1])
                 outcome.results = rank_results(merge(all_records, dedup_policy))
+                raw_for_run = all_records
 
             if enrich_oa and outcome.results:
                 from .enrich import OaEnricher, apply_enrichment
@@ -356,6 +372,20 @@ class Aggregator:
                     outcome.results = rank_results(outcome.results)
 
             outcome.elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            # 证据包只在真实扇出（非 OA 复用）时落盘；OA 请求复用基础结果的 run_id
+            if not enrich_oa:
+                try:
+                    rid = runs.save_run(
+                        query,
+                        {"limit_per_source": limit_per_source, "sources": names,
+                         "oa": enrich_oa, "dedup": dedup_policy},
+                        raw_for_run, outcome.results, outcome.sources,
+                        outcome.elapsed_ms, dedup_policy,
+                    )
+                    outcome.run_id = rid
+                    _remember_run(cache_key, rid)
+                except OSError:
+                    pass
             SEARCH_CACHE.set(
                 cache_key,
                 (
@@ -413,6 +443,7 @@ class Aggregator:
                     "enriched": enriched,
                     "elapsed_ms": elapsed_ms,
                     "cached": True,
+                    "run_id": _RUN_ID_BY_KEY.get(cache_key, ""),
                     "results": [m.to_dict() for m in results],
                     "sources": [
                         {"name": s.name, "label": s.label, "ok": s.ok,
@@ -458,6 +489,7 @@ class Aggregator:
             }
 
         merger = IncrementalMerger(dedup_policy)
+        raw_all: list[PaperRecord] = []
         source_stats: list[SourceResult] = [
             SourceResult(name=n, label=n, ok=False, error="未知数据源")
             for n in unknown
@@ -498,6 +530,7 @@ class Aggregator:
                         }}
 
                         if records:
+                            raw_all.extend(records)
                             added, updated = merger.add_batch(records)
                             if added or updated:
                                 # 有新增或已有条目被补充时推快照（前端可增量替换）
@@ -526,6 +559,17 @@ class Aggregator:
         # 26s 才看到"完成"；现在卡片立即可见，开放获取标注随后增量到达。
         final = merger.ranked()
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        run_id = ""
+        try:
+            run_id = runs.save_run(
+                query,
+                {"limit_per_source": limit_per_source, "sources": names,
+                 "oa": enrich_oa, "dedup": dedup_policy},
+                raw_all, final, source_stats, elapsed_ms, dedup_policy,
+            )
+            _remember_run(cache_key, run_id)
+        except OSError:
+            pass
         SEARCH_CACHE.set(
             cache_key, (final, list(queried_stats), elapsed_ms, 0)
         )
@@ -537,6 +581,7 @@ class Aggregator:
                 "enriched": 0,
                 "elapsed_ms": elapsed_ms,
                 "cached": False,
+                "run_id": run_id,
                 "results": [m.to_dict() for m in final],
                 "sources": [
                     {"name": s.name, "label": s.label, "ok": s.ok,

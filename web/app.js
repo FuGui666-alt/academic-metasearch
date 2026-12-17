@@ -350,6 +350,16 @@
       parts.push(`<span class="bad">失败：${escapeHtml(names)}</span>`);
     }
     statusEl.innerHTML = parts.join(" · ");
+    if (data.run_id) {
+      const a = document.createElement("a");
+      a.className = "btn-link ghost run-zip";
+      a.href = `/api/runs/${encodeURIComponent(data.run_id)}/zip`;
+      a.textContent = "导出证据包";
+      a.setAttribute("download", `run-${data.run_id}.zip`);
+      a.title = "本次检索的原始记录、去重明细、各源状态与清单（ZIP），可离线复核";
+      statusEl.appendChild(document.createTextNode(" · "));
+      statusEl.appendChild(a);
+    }
   }
 
   /* ---------- 渲染 ---------- */
@@ -830,11 +840,13 @@
 
   function saveHistoryEntry(data) {
     const limitSelect = document.getElementById("limitSelect");
+    const dedupSelect = document.getElementById("dedupSelect");
     const params = {
       limit: limitSelect && limitSelect.value ? limitSelect.value : "20",
       sort: sortBy.value,
       type: typeFilter.value,
       oa: !!oaFilter.checked,
+      dedup: dedupSelect && dedupSelect.value ? dedupSelect.value : "strict",
     };
     const enabled = [...document.querySelectorAll(".chip.on")]
       .map((c) => c.dataset.source).filter(Boolean);
@@ -850,7 +862,7 @@
     fetch("/api/history", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: data.query || qInput.value, params, dois, openalex, count: allResults.length }),
+      body: JSON.stringify({ query: data.query || qInput.value, params, dois, openalex, count: allResults.length, run_id: data.run_id || "" }),
     }).then(() => { if (historyPanel.open) loadHistory(); }).catch(() => {});
   }
 
