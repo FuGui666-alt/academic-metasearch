@@ -260,9 +260,14 @@ class Aggregator:
         query: str, limit_per_source: int, names: list[str], enrich_oa: bool,
         dedup_policy: str = "strict", rank_method: str = "score",
     ) -> str:
-        """缓存键：参数不同不得串味，OA 是否增强、去重策略、排序方法也必须算进键里。"""
+        """缓存键：参数不同不得串味，OA 是否增强、去重策略、排序方法也必须算进键里。
+
+        工具版本号也入键：升级改了归一化/去重/排序规则后，旧缓存不得继续命中。
+        """
+        from . import __version__
         return TTLCache.make_key(
-            query, limit_per_source, ",".join(names), bool(enrich_oa), dedup_policy, rank_method
+            query, limit_per_source, ",".join(names), bool(enrich_oa),
+            dedup_policy, rank_method, __version__,
         )
 
     async def search(

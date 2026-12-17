@@ -223,6 +223,17 @@ def _merge_into(first: dict, other: dict, warnings: list[str]) -> None:
 
 
 def _deduplicate(records: list[dict], warnings: list[str]) -> list[dict]:
+    """本地题录导入的「保守去重」规则（刻意区别于检索合并层）。
+
+    与 merger.merge 的模糊/作品级聚类不同，导入面向用户自己整理的题录，
+    宁可少并也不误并：
+      - DOI 不同绝不合并（即使标题相同）；DOI 归一化口径与公共 normalize_doi
+        一致（去 URL 前缀、小写、10.\\d{4,9}/\\S+ 校验）；
+      - 无 DOI 时按「保留标点与综述尾缀的标题 + 完整作者列表 + 年份」判同，
+        比检索层的归一标题+首作者更严格；
+      - 多条不同 DOI 同时匹配一条无 DOI 记录时视为歧义，保留分开并告警。
+    因此导入不会套用 work 作品级聚类，避免把用户明确分开的版本强行合并。
+    """
     result: list[dict] = []
     for record in records:
         matches = []

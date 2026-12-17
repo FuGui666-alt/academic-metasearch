@@ -45,6 +45,12 @@
 - **引文滚雪球**：引文面板一键把被引/参考文献并入主结果（DOI/OpenAlex id 去重），并入的卡片可继续点「引用关系」扩下一跳
 - **检索历史与新论文对比**：每次检索自动记录查询词/参数/标识符集合（本机 `data/history.json`，最多 50 条，不入库）；「重跑对比」用相同参数重查并把新出现的论文标「新增」，支持「只看新增」过滤
 - **可选 AI 相关度评分**：配置 OpenAI 兼容接口后出现评分按钮，对当前结果前 20 条打 0-10 分并给中文理由（悬停徽章可见）；默认关闭，密钥只进请求头
+- **合并审计与作品级去重**：每条结果保留 `members` 成员明细（同源多版本不再互相覆盖 ID）、`merge_rule`（同键精确/共享标识符/标题模糊/综述变体/作品级）与相似度；卡片「合并 N 条」徽章悬停可见明细。去重策略可选 `strict`（默认）/ `work`（作品级：归一标题完全相同+首作者姓+年份才跨 DOI 合并，带通用/短标题护栏）；DataCite `relatedIdentifiers`、Zenodo `conceptdoi` 采集为辅助证据
+- **检索证据包**：每次真实检索保存 `data/runs/<run_id>/`（原始记录、最终结果、各源状态、去重分组、清单、日志），保留最近 20 次；状态栏「导出证据包」一键下载 ZIP，清单同时记录原始/严格/作品级三种条目数，某源下次不可用也能用保存的原始记录离线重跑去重；历史条目关联 `run_id`
+- **排序透明化与可选 RRF**：分数构成（基础相关度/多源加成/最终分/RRF 融合分/最佳源排名）写进 `extra` 并在卡片「评分」徽章悬停可见；并列按归一标题/DOI/id 固定顺序保证可复现；排序可选 `score`（默认）/ `rrf`（按各源原始排名的倒数排名融合，前端「多源融合(RRF)」选项）
+- **Crossref 题录补全**：扩展卷/期/页/文章号与「网络首发年/卷期年」双年份，导出（BibTeX/RIS/CSL-JSON）自动拾取卷期页；卡片「刷新题录」按 DOI 用 Crossref 补全（`/api/crossref/refresh`）
+- **数据源健康状态**：失败记录结构化 `http_status`/`error_class`/`attempts`；仅瞬态错误（429/503/超时/传输层）退避重试一次，403/DBLP 反爬不重试；内存健康表 `last_success_at` 经 `/api/health`、`/api/sources` 暴露，解释「为什么本次少一个成功源」而不伪造成功
+- **缓存与导入一致性**：缓存键含去重策略、排序方法与工具版本，规则升级后不命中旧缓存；本地题录导入沿用刻意保守的去重（DOI 不同绝不合并、保留标点与完整作者列表），与检索合并层区分并在代码/文档写明
 
 ### 开放获取标注（Unpaywall）
 
@@ -161,12 +167,16 @@ class YourConnector(BaseConnector):
 
 | 端点 | 说明 |
 |------|------|
-| `GET /api/search/stream?q=&limit=&sources=&oa=` | **流式检索（SSE）**，前端默认使用 |
-| `GET /api/search?q=&limit=&sources=` | 一次性检索（等所有源返回后统一输出） |
+| `GET /api/search/stream?q=&limit=&sources=&oa=&dedup=&rank=` | **流式检索（SSE）**，前端默认使用；`dedup=strict\|work`、`rank=score\|rrf` |
+| `GET /api/search?q=&limit=&sources=&dedup=&rank=` | 一次性检索（等所有源返回后统一输出），返回含 `run_id` |
 | `GET /api/citations?id=&limit=` | **引文网络**（本文引用了谁 / 谁引用了本文） |
 | `GET /api/oa/{doi}` | 查单个 DOI 的开放获取情况 |
-| `GET /api/sources` | 列出所有数据源 |
-| `GET /api/health` | 健康检查 |
+| `GET /api/crossref/refresh?doi=` | 按 DOI 用 Crossref 刷新题录（卷期页/文章号/双年份） |
+| `GET /api/runs` | 列出本机保存的检索证据包清单 |
+| `GET /api/runs/{run_id}` | 查看某次检索的清单（原始/严格/作品级条目数等） |
+| `GET /api/runs/{run_id}/zip` | 下载该次检索证据包 ZIP |
+| `GET /api/sources` | 列出所有数据源（含 `last_success_at`） |
+| `GET /api/health` | 健康检查（含 `source_health` 各源最近状态） |
 | `POST /api/bibliography/import` | JSON `{text, format?}`，导入题录并保守去重 |
 | `POST /api/bibliography/export` | JSON `{records, format?}`，生成引用文本 |
 
@@ -348,6 +358,12 @@ node --test tests/test_web_bibliography.js
 - 两个停止入口共用严格端口/进程身份检查。新增 **54 项 Windows 隔离测试**，覆盖默认/自定义端口、配置优先级、其他工作目录、其他进程保护、PID 变化以及 Windows 驱动器/根相对路径拒绝。测试用函数 mock 和复制目录，不查询或停止真实服务。
 - 最终全库命令（上方所列禁用宿主插件和缓存的 pytest 命令）**515 项通过，43.55 秒**；新增 `tests/test_stop_scripts.py` 全规则 Ruff 通过；`git -c core.whitespace=cr-at-eol diff --check` 通过，不修改 Git 配置。
 - 本轮没有执行真实浏览器操作或真实端口启停验收，没有检测公开源连通性，没有重新打包、发布、推送或修改私有配置。已有旧 exe 不包含本轮源码修复。
+
+## 缓存键版本化验证（2026-12-17）
+
+- 缓存键纳入工具版本号（`app.__version__`）：升级改动归一化/去重/排序规则后，旧缓存不再命中；`app/bibliography.py` 以 docstring 写明导入层保守去重与检索合并层的刻意差异（DOI 不同绝不合并、保留标点与完整作者列表、歧义保留分开并告警）。
+- 新增 `tests/test_cache_key.py` **4 项**（去重策略/排序方法/版本号/OA 开关任一变化都产生不同键）。全库回归 **667 项通过（88.58s，Python 3.12）**；前端 `node --check web/app.js` 通过、真实事件处理器测试 **20 项通过**；改动的 3 个 Python 文件 Ruff 全规则通过；`git -c core.whitespace=cr-at-eol diff --check` 通过。
+- 本轮未做真实网络联调、未重打包 exe、未推送；版本号本身未变更（当前 0.1.4），机制在下次版本升级时自动生效。
 
 ## 合规边界
 
