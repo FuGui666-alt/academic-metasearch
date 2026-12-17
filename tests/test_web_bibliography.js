@@ -246,6 +246,28 @@ test('done with run_id shows an evidence-pack zip link and saves run_id to histo
   } finally { await stream.end(); }
 });
 
+test('card shows volume/issue/pages and refresh-bib updates via Crossref', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    s.respond({ ok: true });
+    s.ids.q.value = 'demo';
+    await s.ids.searchForm.fire('submit'); await settle();
+    await stream.send('done', { query: 'demo', total: 1, elapsed_ms: 5,
+      results: [{ ...searchRecord, doi: '10.1234/demo.2027',
+        extra: { bibliography: { volume: '12', issue: '3', pages: '101-110' } } }], sources: [] });
+    assert.ok(s.created.some(n => (n.className || '').split(' ').includes('bib') && /卷 12/.test(n.textContent)));
+    const rb = s.created.find(n => (n.className || '').split(' ').includes('refresh-bib'));
+    assert.ok(rb, 'card with DOI must offer a refresh button');
+    s.respond({ ok: true, year: 2027, venue: 'Journal of Demo',
+      extra: { bibliography: { volume: '13', issue: '4', pages: '200-210' } } });
+    await rb.fire('click'); await settle();
+    const call = s.calls.find(c => c.path.startsWith('/api/crossref/refresh'));
+    assert.ok(call, 'refresh must call the Crossref endpoint');
+    assert.match(call.path, /doi=10\.1234/);
+    assert.ok(s.created.some(n => (n.className || '').split(' ').includes('bib') && /卷 13/.test(n.textContent)));
+  } finally { await stream.end(); }
+});
+
 test('import after done keeps local records when a late OA snapshot arrives', async () => {
   const s = setup(); await settle(); const stream = controlledStream(s);
   try {

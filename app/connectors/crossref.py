@@ -62,7 +62,9 @@ class CrossrefConnector(BaseConnector):
             "query": query,
             "rows": min(limit, 50),
             "select": ("DOI,title,author,issued,container-title,"
-                       "abstract,type,is-referenced-by-count,URL,subject"),
+                       "abstract,type,is-referenced-by-count,URL,subject,"
+                       "volume,issue,page,article-number,"
+                       "published-print,published-online"),
             "mailto": metadata_email(),
         }
         r = await self.client.get(API, params=params)
@@ -73,53 +75,111 @@ class CrossrefConnector(BaseConnector):
         for i, w in enumerate(items, start=1):
             if not isinstance(w, dict):
                 continue
-            title = _as_text(_as_list(w.get("title"))[0] if w.get("title") else "")
-            if not title:
+            rec = _parse_work(w, i, self.normalize_score(i))
+            if rec is None:
                 continue
-
-            authors = []
-            for a in _as_list(w.get("author")):
-                nm = _author_name(a)
-                if nm:
-                    authors.append(nm)
-
-            year = None
-            issued = w.get("issued")
-            if isinstance(issued, dict):
-                date_parts = _as_list(issued.get("date-parts"))
-                if date_parts and isinstance(date_parts[0], (list, tuple)) and date_parts[0]:
-                    year = date_parts[0][0]
-
-            ct = _as_list(w.get("container-title"))
-            venue = _as_text(ct[0]) if ct else None
-
-            doi = _as_text(w.get("DOI"))
-            citation_count = w.get("is-referenced-by-count")
-            if not isinstance(citation_count, int) or isinstance(citation_count, bool):
-                citation_count = None
-
-            out.append(
-                PaperRecord(
-                    source=self.name,
-                    id=doi or "",
-                    title=title,
-                    authors=authors,
-                    year=year,
-                    doi=f"https://doi.org/{doi}" if doi else None,
-                    venue=venue,
-                    abstract=_strip_jats(_as_text(w.get("abstract"))),
-                    keywords=[k for k in map(_as_text, _as_list(w.get("subject"))) if k][:8],
-                    type=EntityType.PAPER.value,
-                    oa_status=OaStatus.UNKNOWN.value,
-                    landing_url=_as_text(w.get("URL")) or None,
-                    citation_count=citation_count,
-                    score=self.normalize_score(i),
-                    rank=i,
-                )
-            )
+            out.append(rec)
             if len(out) >= limit:
                 break
         return out
+
+    async def fetch_doi(self, doi: str) -> PaperRecord | None:
+        """按单个 DOI 取权威题录（卷期页/文章号/双年份），供「刷新题录」用。"""
+        from ..normalize import normalize_doi
+        bare = normalize_doi(doi)
+        if not bare:
+            return None
+        r = await self.client.get(f"{API}/{bare}", params={"mailto": metadata_email()})
+        r.raise_for_status()
+        w = (r.json() or {}).get("message") or {}
+        if not isinstance(w, dict):
+            return None
+        return _parse_work(w, 1, 1.0)
+
+
+def _date_year(w: dict, key: str) -> int | None:
+    """从 issued / published-print / published-online 取年份。"""
+    node = w.get(key)
+    if isinstance(node, dict):
+        dp = _as_list(node.get("date-parts"))
+        if dp and isinstance(dp[0], (list, tuple)) and dp[0]:
+            y = dp[0][0]
+            if isinstance(y, int) and not isinstance(y, bool):
+                return y
+    return None
+
+
+def _parse_work(w: dict, rank: int, score: float) -> PaperRecord | None:
+    title = _as_text(_as_list(w.get("title"))[0] if w.get("title") else "")
+    if not title:
+        return None
+
+    authors = []
+    for a in _as_list(w.get("author")):
+        nm = _author_name(a)
+        if nm:
+            authors.append(nm)
+
+    # 区分「网络首发年」与「卷期年」：优先卷期年（正式出版），其次 issued，
+    # 最后网络首发年。三个年份都留在 extra 里供复核，避免 2026 首发/2027 卷期误判。
+    issued_year = _date_year(w, "issued")
+    online_year = _date_year(w, "published-online")
+    print_year = _date_year(w, "published-print")
+    year = print_year or issued_year or online_year
+
+    ct = _as_list(w.get("container-title"))
+    venue = _as_text(ct[0]) if ct else None
+
+    doi = _as_text(w.get("DOI"))
+    citation_count = w.get("is-referenced-by-count")
+    if not isinstance(citation_count, int) or isinstance(citation_count, bool):
+        citation_count = None
+
+    volume = _as_text(w.get("volume")) or None
+    issue = _as_text(w.get("issue")) or None
+    page = _as_text(w.get("page")) or None
+    article_number = _as_text(w.get("article-number")) or None
+
+    # 卷期页/文章号放进 extra.bibliography，导出层（BibTeX/RIS/CSL）按白名单读取
+    bib: dict = {}
+    if volume:
+        bib["volume"] = volume
+    if issue:
+        bib["issue"] = issue
+    if page:
+        bib["pages"] = page
+    elif article_number:
+        bib["pages"] = article_number
+    extra: dict = {}
+    if bib:
+        extra["bibliography"] = bib
+    if online_year:
+        extra["year_online"] = online_year
+    if print_year:
+        extra["year_print"] = print_year
+    if issued_year:
+        extra["year_issued"] = issued_year
+    if article_number:
+        extra["article_number"] = article_number
+
+    return PaperRecord(
+        source="crossref",
+        id=doi or "",
+        title=title,
+        authors=authors,
+        year=year,
+        doi=f"https://doi.org/{doi}" if doi else None,
+        venue=venue,
+        abstract=_strip_jats(_as_text(w.get("abstract"))),
+        keywords=[k for k in map(_as_text, _as_list(w.get("subject"))) if k][:8],
+        type=EntityType.PAPER.value,
+        oa_status=OaStatus.UNKNOWN.value,
+        landing_url=_as_text(w.get("URL")) or None,
+        citation_count=citation_count,
+        score=score,
+        rank=rank,
+        extra=extra,
+    )
 
 
 def _strip_jats(abstract: str | None) -> str | None:

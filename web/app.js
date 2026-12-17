@@ -419,6 +419,12 @@
     if (r.venue) meta.appendChild(tag("span", r.venue, "src"));
     if (r.year) meta.appendChild(tag("span", String(r.year), ""));
     if (r.citation_count != null) meta.appendChild(tag("span", `引用 ${r.citation_count}`, ""));
+    const bib = (r.extra || {}).bibliography || {};
+    const bibParts = [];
+    if (bib.volume) bibParts.push(`卷 ${bib.volume}`);
+    if (bib.issue) bibParts.push(`期 ${bib.issue}`);
+    if (bib.pages) bibParts.push(`页 ${bib.pages}`);
+    if (bibParts.length) meta.appendChild(tag("span", bibParts.join(" · "), "bib"));
     el.appendChild(meta);
 
     if (r.abstract) {
@@ -467,6 +473,13 @@
         .replace(/[\s"'<>]/g, "");
       const b = linkBtn("DOI", `https://doi.org/${doi}`, "btn-link ghost");
       if (b) actions.appendChild(b);
+      const rb = document.createElement("button");
+      rb.type = "button";
+      rb.className = "btn-link ghost refresh-bib";
+      rb.textContent = "刷新题录";
+      rb.title = "按 DOI 用 Crossref 补全卷期页/文章号与年份";
+      rb.addEventListener("click", () => refreshBibliography(r, rb));
+      actions.appendChild(rb);
     }
     // 知网 / 学校入口：只生成跳转链接，不做抓取
     const links = (r.extra && r.extra.links) || {};
@@ -499,6 +512,30 @@
     t.className = cls || "tag";
     t.textContent = text;
     return t;
+  }
+
+  async function refreshBibliography(r, btn) {
+    const doi = String(r.doi || "").replace(/^https?:\/\/(dx\.)?doi\.org\//, "")
+      .replace(/[\s"'<>]/g, "");
+    if (!doi) return;
+    btn.disabled = true;
+    const old = btn.textContent;
+    btn.textContent = "刷新中…";
+    try {
+      const res = await fetch(`/api/crossref/refresh?doi=${encodeURIComponent(doi)}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : `HTTP ${res.status}`);
+      r.extra = r.extra || {};
+      if (data.extra && data.extra.bibliography) r.extra.bibliography = data.extra.bibliography;
+      if (data.extra && data.extra.year_online) r.extra.year_online = data.extra.year_online;
+      if (data.year) r.year = data.year;
+      if (data.venue) r.venue = data.venue;
+      renderResults();
+    } catch (e) {
+      btn.textContent = "刷新失败";
+      btn.title = String((e && e.message) || e);
+      setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 2500);
+    }
   }
 
   // N4 加固：外链 scheme 白名单。元数据来自外部 API，理论上可携带

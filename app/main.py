@@ -452,6 +452,26 @@ async def api_runs_zip(run_id: str):
     )
 
 
+@app.get("/api/crossref/refresh")
+async def api_crossref_refresh(
+    doi: str = Query(..., min_length=3, max_length=200, description="要刷新题录的 DOI"),
+):
+    """按 DOI 用 Crossref 刷新权威题录（卷期页/文章号/双年份）。只读，不绕过任何验证。"""
+    import httpx
+
+    from .connectors.base import get_shared_client
+    from .connectors.crossref import CrossrefConnector
+
+    try:
+        conn = CrossrefConnector(get_shared_client())
+        rec = await conn.fetch_doi(doi)
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(502, redact_secrets(f"{type(e).__name__}: {e}")) from e
+    if rec is None:
+        raise HTTPException(404, "Crossref 未找到该 DOI 的题录")
+    return rec.to_dict()
+
+
 @app.get("/api/ai/config")
 async def api_ai_config():
     from . import ai_score
