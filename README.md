@@ -359,11 +359,17 @@ node --test tests/test_web_bibliography.js
 - 最终全库命令（上方所列禁用宿主插件和缓存的 pytest 命令）**515 项通过，43.55 秒**；新增 `tests/test_stop_scripts.py` 全规则 Ruff 通过；`git -c core.whitespace=cr-at-eol diff --check` 通过，不修改 Git 配置。
 - 本轮没有执行真实浏览器操作或真实端口启停验收，没有检测公开源连通性，没有重新打包、发布、推送或修改私有配置。已有旧 exe 不包含本轮源码修复。
 
-## 缓存键版本化验证（2026-12-17）
+## 缓存键版本化与真实联调验证（2026-12-17）
 
-- 缓存键纳入工具版本号（`app.__version__`）：升级改动归一化/去重/排序规则后，旧缓存不再命中；`app/bibliography.py` 以 docstring 写明导入层保守去重与检索合并层的刻意差异（DOI 不同绝不合并、保留标点与完整作者列表、歧义保留分开并告警）。
-- 新增 `tests/test_cache_key.py` **4 项**（去重策略/排序方法/版本号/OA 开关任一变化都产生不同键）。全库回归 **667 项通过（88.58s，Python 3.12）**；前端 `node --check web/app.js` 通过、真实事件处理器测试 **20 项通过**；改动的 3 个 Python 文件 Ruff 全规则通过；`git -c core.whitespace=cr-at-eol diff --check` 通过。
-- 本轮未做真实网络联调、未重打包 exe、未推送；版本号本身未变更（当前 0.1.4），机制在下次版本升级时自动生效。
+- 缓存键纳入工具版本号（`app.__version__`）：升级改动归一化/去重/排序规则后，旧缓存不再命中；`app/bibliography.py` 以 docstring 写明导入层保守去重与检索合并层的刻意差异（DOI 不同绝不合并、保留标点与完整作者列表、歧义保留分开并告警）。新增 `tests/test_cache_key.py` 4 项（去重策略/排序方法/版本号/OA 开关任一变化都产生不同键）。
+- **修复 3 个实测发现的缺陷**：
+  1. `/api/search` 首查响应 `run_id` 恒为空——`search()` 等待 singleflight 共享任务后漏复制 `run_id`（缓存命中路径才有）；已补传播并加 4 项回归（首查/缓存命中/并发共享/HTTP 响应）。
+  2. 测试污染真实数据目录——早于证据包功能的测试直调真实检索路径，把夹具数据写进 `data/runs`；新增 `tests/conftest.py` autouse 夹具统一把 `RUNS_DIR`/`HISTORY_FILE` 隔离到临时目录，已清除 17 个污染目录。
+  3. Crossref 标题未清洗 JATS 标签（`<sub>` 等）与排版换行，标签进入去重键与卡片显示；按摘要同一口径 `_strip_jats` 清洗，加 2 项回归。
+- `tools/mcp_e2e.py` 两处过期修复：源数量断言从硬编码 14 改为随注册表动态比较；显式继承宿主环境（mcp 默认环境变量白名单会丢掉 `METADATA_EMAIL`，导致上游用占位邮箱）。
+- 离线：全库 **673 项通过**（Python 3.12，禁用宿主插件）；前端 `node --check` 与真实事件处理器 **20 项通过**；改动文件 Ruff 全规则通过；`git -c core.whitespace=cr-at-eol diff --check` 通过。
+- **真实联调（本机 127.0.0.1:8001，源码启动）**：健康检查/16 源清单；真实检索（crossref/openalex/arxiv）首查 3.16s、缓存命中 0.02s 且 run_id 一致；证据包清单/ZIP 下载（application/zip）；Crossref 刷新卷期页与双年份（实例 10.1088/1361-6528/abc8b2：32/8/085201，2020 首发/2021 卷期）；题录导入保守去重（3 入 2 出、同 DOI 合并、同标题不同 DOI 保留）与 RIS 导出；SSE 事件序列 source→partial→done→oa 且 done 带 run_id；MCP stdio 端到端全 PASS（握手/8 工具/metasearch 31 条/citations/16 源）；停止脚本对绝对路径启动的进程正常识别停止、对相对路径启动按设计拒绝。
+- 上游当次状态：NASA NTRS 403、Semantic Scholar 无 key 429（重试一次后仍 429），均按设计优雅失败不绕过；其余源 200。版本号未变更（0.1.4），缓存键版本机制在下次升级时自动生效。未重打包 exe。
 
 ## 合规边界
 

@@ -116,3 +116,18 @@ def test_refresh_endpoint_404(monkeypatch):
     monkeypatch.setattr(cr.CrossrefConnector, "fetch_doi", fake_fetch)
     with TestClient(app) as client:
         assert client.get("/api/crossref/refresh", params={"doi": "10.1234/x"}).status_code == 404
+
+
+def test_title_jats_tags_and_layout_whitespace_stripped():
+    # 实例：10.1088/1361-6528/abc8b2 的 Crossref 标题带 <sub> 与排版换行
+    w = {**WORK, "title": [
+        ("High-performance CH\n                    <sub>3</sub>\n"
+         "                    NH<sub>3</sub>PbBr<sub>3</sub> <i>in situ</i> study")
+    ]}
+    recs = _search({"message": {"items": [w]}})
+    assert recs[0].title == "High-performance CH 3 NH 3 PbBr 3 in situ study"
+
+
+def test_title_only_tags_rejected():
+    w = {**WORK, "title": ["<sub></sub>"]}
+    assert _search({"message": {"items": [w]}}) == []

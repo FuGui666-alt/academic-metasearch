@@ -326,6 +326,9 @@ class Aggregator:
         outcome.sources.extend(shared.sources)
         outcome.elapsed_ms = shared.elapsed_ms
         outcome.enriched = shared.enriched
+        # 首次请求（创建共享任务的一方）也要带回证据包 run_id；
+        # 此前只有缓存命中路径回填，导致 /api/search 首查 run_id 恒为空。
+        outcome.run_id = shared.run_id
         # 完成回调也应有移除自己的机会，避免任务表在 asyncio.run 结束前残留。
         if self._inflight.get(cache_key) is task and task.done():
             self._inflight.pop(cache_key, None)

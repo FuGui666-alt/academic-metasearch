@@ -1,16 +1,24 @@
 """MCP 协议层端到端验证：以 DSH 将采用的方式（stdio 子进程）连接并调用。"""
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+# 以 `python tools/mcp_e2e.py` 运行时 sys.path[0] 是 tools/，补项目根才能导入 app
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.connectors import REGISTRY
+
 PARAMS = StdioServerParameters(
     command=sys.executable,
     args=["mcp_server.py"],
     cwd=str(Path(__file__).resolve().parents[1]),
+    # mcp 默认只传白名单环境变量，宿主设置的 METADATA_EMAIL 会被丢掉，
+    # 导致上游请求用占位邮箱；本地自测显式继承完整环境。
+    env=dict(os.environ),
 )
 
 
@@ -42,9 +50,13 @@ async def main():
 
             res = await session.call_tool("list_sources", {})
             d = json.loads(res.content[0].text)
-            assert len(d["sources"]) == 14
-            assert {"hal", "osti", "ntrs", "inspire"} <= {s["name"] for s in d["sources"]}
-            print("list_sources 调用 PASS: 14 源")
+            # 源数量随注册表增长（曾硬编码 14，DBLP/PubMed 接入后过期）
+            assert len(d["sources"]) == len(REGISTRY), (
+                len(d["sources"]), len(REGISTRY))
+            assert {"hal", "osti", "ntrs", "inspire", "dblp", "pubmed"} <= {
+                s["name"] for s in d["sources"]
+            }
+            print(f"list_sources 调用 PASS: {len(d['sources'])} 源")
 
     print("\nMCP 协议层端到端全 PASS")
 

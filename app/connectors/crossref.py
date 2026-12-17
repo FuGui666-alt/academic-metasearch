@@ -110,7 +110,10 @@ def _date_year(w: dict, key: str) -> int | None:
 
 
 def _parse_work(w: dict, rank: int, score: float) -> PaperRecord | None:
-    title = _as_text(_as_list(w.get("title"))[0] if w.get("title") else "")
+    raw_title = _as_text(_as_list(w.get("title"))[0] if w.get("title") else "")
+    # 标题同样可能带 JATS 标签（<sub>/<i> 等）与排版换行，按摘要同一口径清洗，
+    # 否则标签进入去重键与卡片显示（实例：10.1088/1361-6528/abc8b2）。
+    title = _strip_jats(raw_title) or ""
     if not title:
         return None
 
