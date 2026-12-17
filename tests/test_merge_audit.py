@@ -1,6 +1,6 @@
 """合并审计：members 成员列表、merge_rule、相似度、确定性排序。"""
 
-from app.merger import merge, rank_results
+from app.merger import merge, rank_results, rrf_score
 from app.models import PaperRecord
 
 
@@ -138,3 +138,26 @@ def test_work_does_not_merge_different_authors():
         _rec("openalex", "W1", doi="10.1/b", title="Editorial", authors=("Wang, Fang",), year=2024),
     ]
     assert len(merge(recs, policy="work")) == 2
+
+
+def test_rrf_score_sums_reciprocal_ranks():
+    members = [{"rank": 1}, {"rank": 4}, {"rank": None}]
+    assert abs(rrf_score(members) - (1 / 61 + 1 / 64)) < 1e-9
+
+
+def test_rank_rrf_orders_by_fusion_not_score():
+    # A：单源相关度高但排名靠后；B：两源都排第 1，RRF 应胜出
+    a = _rec("openalex", "W1", title="Alpha single source", doi="10.1234/a", score=0.95, rank=20)
+    b1 = _rec("crossref", "10.1234/b", title="Beta multi source", doi="10.1234/b", score=0.4, rank=1)
+    b2 = _rec("openalex", "W2", title="Beta multi source", doi="10.1234/b", score=0.4, rank=1)
+    out = rank_results(merge([a, b1, b2]), method="rrf")
+    assert out[0].record.title == "Beta multi source"
+    assert out[0].record.extra["_rrf_score"] > out[1].record.extra["_rrf_score"]
+
+
+def test_rank_exposes_rrf_and_breakdown():
+    out = rank_results(merge([_rec("crossref", "10.1234/x", doi="10.1234/x", rank=3, score=0.5)]))
+    ex = out[0].record.extra
+    assert ex["_rrf_score"] == round(1 / 63, 6)
+    assert ex["_base_score"] == 0.5
+    assert ex["_best_source_rank"] == 3

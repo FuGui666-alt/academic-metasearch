@@ -119,8 +119,9 @@ class IncrementalMerger:
     实测 280 条高相似记录 < 0.1s，可接受。
     """
 
-    def __init__(self, policy: str = "strict"):
+    def __init__(self, policy: str = "strict", rank_method: str = "score"):
         self._policy = policy
+        self._rank_method = rank_method
         self._records: list[PaperRecord] = []
         self._items: list[MergedRecord] = []
         # 以下索引由 _rebuild_indexes 派生，供 _find_match / 调试使用
@@ -196,7 +197,7 @@ class IncrementalMerger:
 
     def ranked(self) -> list[MergedRecord]:
         # rank_results 原地排序；内部顺序必须稳定，才能保持下标索引有效。
-        return rank_results(list(self._items))
+        return rank_results(list(self._items), method=self._rank_method)
 
 
 # 并发护栏（N9）：同时进行的全量扇出上限。多标签页/多用户并发时
@@ -216,11 +217,11 @@ class Aggregator:
     @staticmethod
     def _cache_key(
         query: str, limit_per_source: int, names: list[str], enrich_oa: bool,
-        dedup_policy: str = "strict",
+        dedup_policy: str = "strict", rank_method: str = "score",
     ) -> str:
-        """缓存键：参数不同不得串味，OA 是否增强、去重策略也必须算进键里。"""
+        """缓存键：参数不同不得串味，OA 是否增强、去重策略、排序方法也必须算进键里。"""
         return TTLCache.make_key(
-            query, limit_per_source, ",".join(names), bool(enrich_oa), dedup_policy
+            query, limit_per_source, ",".join(names), bool(enrich_oa), dedup_policy, rank_method
         )
 
     async def search(
@@ -230,6 +231,7 @@ class Aggregator:
         sources: list[str] | None = None,
         enrich_oa: bool = False,
         dedup_policy: str = "strict",
+        rank_method: str = "score",
     ) -> SearchOutcome:
         names, unknown, skipped = self._resolve_sources(query, sources)
         outcome = SearchOutcome(query=query)
@@ -247,7 +249,7 @@ class Aggregator:
             )
 
         # 缓存命中：直接复用上次的全量结果（深拷贝，避免污染缓存）
-        cache_key = self._cache_key(query, limit_per_source, names, enrich_oa, dedup_policy)
+        cache_key = self._cache_key(query, limit_per_source, names, enrich_oa, dedup_policy, rank_method)
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
             results, src_stats, elapsed_ms, enriched = cached
@@ -265,7 +267,7 @@ class Aggregator:
         if task is None:
             task = asyncio.create_task(
                 self._search_uncached(
-                    cache_key, query, limit_per_source, names, enrich_oa, dedup_policy
+                    cache_key, query, limit_per_source, names, enrich_oa, dedup_policy, rank_method
                 ),
                 name="search:" + cache_key,
             )
@@ -289,13 +291,14 @@ class Aggregator:
         limit_per_source: int,
         names: list[str],
         dedup_policy: str = "strict",
+        rank_method: str = "score",
     ) -> SearchOutcome:
         """未增强的基础结果（oa=false 键），带自己的缓存与 singleflight。
 
         OA 增强版本复用这里的结果：无论先请求 oa=true 还是 oa=false，14 个
         上游都只打一遍。
         """
-        base_key = self._cache_key(query, limit_per_source, names, False, dedup_policy)
+        base_key = self._cache_key(query, limit_per_source, names, False, dedup_policy, rank_method)
         cached = SEARCH_CACHE.get(base_key)
         if cached is not None:
             results, src_stats, elapsed_ms, _ = cached
@@ -308,7 +311,7 @@ class Aggregator:
         if task is None:
             task = asyncio.create_task(
                 self._search_uncached(
-                    base_key, query, limit_per_source, names, False, dedup_policy
+                    base_key, query, limit_per_source, names, False, dedup_policy, rank_method
                 ),
                 name="search:" + base_key,
             )
@@ -324,6 +327,7 @@ class Aggregator:
         names: list[str],
         enrich_oa: bool = False,
         dedup_policy: str = "strict",
+        rank_method: str = "score",
     ) -> SearchOutcome:
         """真正的全量扇出（singleflight 的飞行任务本体）。
 
@@ -339,7 +343,7 @@ class Aggregator:
             raw_for_run: list[PaperRecord] = []
             if enrich_oa:
                 outcome = await self._base_outcome(
-                    query, limit_per_source, names, dedup_policy
+                    query, limit_per_source, names, dedup_policy, rank_method
                 )
             else:
                 # 共享任务和缓存只包含实际查询源；未知/跳过源由各请求自行构造。
@@ -357,7 +361,7 @@ class Aggregator:
                         for res in await asyncio.gather(*tasks):
                             outcome.sources.append(res[0])
                             all_records.extend(res[1])
-                outcome.results = rank_results(merge(all_records, dedup_policy))
+                outcome.results = rank_results(merge(all_records, dedup_policy), method=rank_method)
                 raw_for_run = all_records
 
             if enrich_oa and outcome.results:
@@ -369,7 +373,7 @@ class Aggregator:
                 if info:
                     outcome.enriched = apply_enrichment(outcome.results, info)
                     # OA 状态可能从 unknown 变成 open，重排保持顺序一致
-                    outcome.results = rank_results(outcome.results)
+                    outcome.results = rank_results(outcome.results, method=rank_method)
 
             outcome.elapsed_ms = int((time.perf_counter() - t0) * 1000)
             # 证据包只在真实扇出（非 OA 复用）时落盘；OA 请求复用基础结果的 run_id
@@ -409,6 +413,7 @@ class Aggregator:
         sources: list[str] | None = None,
         enrich_oa: bool = True,
         dedup_policy: str = "strict",
+        rank_method: str = "score",
     ) -> AsyncIterator[dict]:
         """逐个产出事件字典，由上层转成 SSE。"""
         from .enrich import OaEnricher, apply_enrichment
@@ -419,7 +424,7 @@ class Aggregator:
         # 缓存命中：直接把上次的最终结果当 done 事件推出（含各源统计），
         # elapsed_ms 沿用原始检索耗时，保持状态栏数字有意义。
         cache_key = self._cache_key(
-            query, limit_per_source, names, enrich_oa, dedup_policy
+            query, limit_per_source, names, enrich_oa, dedup_policy, rank_method
         )
         cached = SEARCH_CACHE.get(cache_key)
         if cached is not None:
@@ -488,7 +493,7 @@ class Aggregator:
                 },
             }
 
-        merger = IncrementalMerger(dedup_policy)
+        merger = IncrementalMerger(dedup_policy, rank_method)
         raw_all: list[PaperRecord] = []
         source_stats: list[SourceResult] = [
             SourceResult(name=n, label=n, ok=False, error="未知数据源")

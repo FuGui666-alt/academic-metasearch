@@ -440,4 +440,5 @@ footer {
 .tag.ai { background: rgba(79, 140, 255, .16); color: var(--accent); border: 1px solid rgba(79, 140, 255, .4); cursor: help; }
 .tag.merge { background: rgba(255, 180, 84, .14); color: var(--warn); border: 1px solid rgba(255, 180, 84, .4); cursor: help; }
 .meta .bib { color: var(--muted); font-size: .85em; }
+.tag.score { background: rgba(47, 214, 165, .12); color: var(--accent-2); border: 1px solid rgba(47, 214, 165, .35); cursor: help; }
 #compareWrap { color: var(--accent-2); }

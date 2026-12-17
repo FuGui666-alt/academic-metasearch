@@ -504,10 +504,30 @@ def _fill(target: PaperRecord, src: PaperRecord) -> None:
     target.doi = normalize_doi(target.doi)
 
 
-def rank_results(merged: list[MergedRecord], boost_per_extra_source: float = 0.08) -> list[MergedRecord]:
-    """综合排序：平均相关度 + 多源共现加成。
+RRF_K = 60
+
+
+def rrf_score(members: list[dict], k: int = RRF_K) -> float:
+    """Reciprocal Rank Fusion：对各源原始排名取 1/(k+rank) 求和。
+
+    不依赖各源不可比的相关度分值，只按「在各源里排第几」融合，
+    多源都靠前的实体得分高。k=60 是 RRF 原论文的常用常数。
+    """
+    total = 0.0
+    for mem in members:
+        rank = mem.get("rank")
+        if isinstance(rank, int) and rank >= 1:
+            total += 1.0 / (k + rank)
+    return total
+
+
+def rank_results(merged: list[MergedRecord], boost_per_extra_source: float = 0.08,
+                 method: str = "score") -> list[MergedRecord]:
+    """综合排序：默认「平均相关度 + 多源共现加成」，可选 method="rrf" 按排名融合。
 
     多源同时命中的实体更可信，给一点加成。最终分数裁剪到 0~1。
+    分数构成（_base_score/_source_boost/_final_score/_rrf_score/_best_source_rank）
+    全部写进 extra，排序依据可复核；并列时按归一标题/DOI/id 固定顺序。
     同时为每条结果注入「去别处继续找」的外链（知网/学校入口/DOI），
     这只是链接生成，不做任何抓取。
     """
@@ -519,14 +539,20 @@ def rank_results(merged: list[MergedRecord], boost_per_extra_source: float = 0.0
         m.record.extra["_base_score"] = round(base, 4)
         m.record.extra["_source_boost"] = round(extra, 4)
         m.record.extra["_final_score"] = round(min(base + extra, 1.0), 4)
+        m.record.extra["_rrf_score"] = round(rrf_score(m.members), 6)
         ranks = [mem.get("rank") for mem in m.members if isinstance(mem.get("rank"), int)]
         m.record.extra["_best_source_rank"] = min(ranks) if ranks else None
         m.record.extra["links"] = build_links(m.record.title, m.record.doi)
 
+    def primary(m: MergedRecord) -> float:
+        if method == "rrf":
+            return -m.record.extra["_rrf_score"]
+        return -m.record.extra["_final_score"]
+
     # 并列时按归一标题/DOI/id 固定顺序，保证同一批数据多次运行排序一致
     merged.sort(
         key=lambda m: (
-            -m.record.extra["_final_score"],
+            primary(m),
             -(m.record.year or 0),
             normalize_title(m.record.title),
             m.record.doi or "",

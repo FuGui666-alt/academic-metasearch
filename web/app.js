@@ -216,6 +216,7 @@
     if (dedupSelect && dedupSelect.value && dedupSelect.value !== "strict") {
       params.set("dedup", dedupSelect.value);
     }
+    if (sortBy.value === "rrf") params.set("rank", "rrf");
     const enabledNames = [...document.querySelectorAll(".chip.on")]
       .map((c) => c.dataset.source)
       .filter(Boolean);
@@ -371,6 +372,10 @@
     if (compareOnly.checked && compareKnown) list = list.filter(isCompareNew);
     if (sortBy.value === "year") {
       list.sort((a, b) => (b.year || 0) - (a.year || 0));
+    } else if (sortBy.value === "rrf") {
+      const rrf = (r) => (r.extra && r.extra._rrf_score) || 0;
+      list.sort((a, b) => rrf(b) - rrf(a) || (b.year || 0) - (a.year || 0)
+        || String(a.title).localeCompare(String(b.title)));
     }
     return list;
   }
@@ -459,6 +464,15 @@
       const detail = (r.members || []).map((m) => `${m.source}#${m.id}${m.doi ? " (" + m.doi + ")" : ""}`).join("\n");
       mg.setAttribute("title", `${ruleLabels[r.merge_rule] || r.merge_rule || "合并"}${r.merge_similarity != null ? " · 相似度 " + r.merge_similarity : ""}\n${detail}`);
       tags.appendChild(mg);
+    }
+    const ex = r.extra || {};
+    if (ex._final_score != null) {
+      const sc = tag("span", `评分 ${ex._final_score}`, "tag score");
+      const best = ex._best_source_rank != null ? ex._best_source_rank : "—";
+      sc.setAttribute("title",
+        `基础相关度 ${ex._base_score} + 多源加成 ${ex._source_boost} = ${ex._final_score}\n` +
+        `RRF 融合分 ${ex._rrf_score != null ? ex._rrf_score : "—"} · 最佳源排名 ${best}`);
+      tags.appendChild(sc);
     }
 
     const actions = document.createElement("div");

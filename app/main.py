@@ -142,6 +142,8 @@ async def api_search(
     oa: bool = Query(False, description="是否用 Unpaywall 标注开放获取（会增加耗时）"),
     dedup: str = Query("strict", pattern="^(strict|work)$",
                        description="去重策略：strict 严格（默认）/ work 作品级聚类"),
+    rank: str = Query("score", pattern="^(score|rrf)$",
+                      description="排序方法：score 相关度+多源加成（默认）/ rrf 排名融合"),
 ):
     query = q.strip()
     if not query:
@@ -151,7 +153,7 @@ async def api_search(
 
     outcome = await aggregator.search(
         query, limit_per_source=limit, sources=src_list, enrich_oa=oa,
-        dedup_policy=dedup,
+        dedup_policy=dedup, rank_method=rank,
     )
 
     return JSONResponse(
@@ -186,6 +188,8 @@ async def api_search_stream(
     oa: bool = Query(True, description="是否用 Unpaywall 标注开放获取全文"),
     dedup: str = Query("strict", pattern="^(strict|work)$",
                        description="去重策略：strict 严格（默认）/ work 作品级聚类"),
+    rank: str = Query("score", pattern="^(score|rrf)$",
+                      description="排序方法：score 相关度+多源加成（默认）/ rrf 排名融合"),
 ):
     """SSE 流式检索：哪个源先回来就先推结果，前端渐进渲染。"""
     query = q.strip()
@@ -204,7 +208,7 @@ async def api_search_stream(
             try:
                 async for ev in aggregator.search_stream(
                     query, limit_per_source=limit, sources=src_list, enrich_oa=oa,
-                    dedup_policy=dedup,
+                    dedup_policy=dedup, rank_method=rank,
                 ):
                     await queue.put(("event", ev))
             except Exception as e:  # 流中断时也给出结构化错误

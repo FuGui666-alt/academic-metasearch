@@ -268,6 +268,24 @@ test('card shows volume/issue/pages and refresh-bib updates via Crossref', async
   } finally { await stream.end(); }
 });
 
+test('rrf sort sends rank=rrf and orders client-side by fusion score', async () => {
+  const s = setup(); await settle(); const stream = controlledStream(s);
+  try {
+    s.respond({ ok: true });
+    s.ids.sortBy.value = 'rrf';
+    s.ids.q.value = 'demo';
+    await s.ids.searchForm.fire('submit'); await settle();
+    const path = s.calls.find(c => c.path.startsWith('/api/search/stream')).path;
+    assert.match(path, /(?:^|[?&])rank=rrf(?:&|$)/);
+    await stream.send('done', { query: 'demo', total: 2, elapsed_ms: 5, results: [
+      { ...searchRecord, title: 'Low fusion', extra: { _rrf_score: 0.01 } },
+      { ...searchRecord, title: 'High fusion', extra: { _rrf_score: 0.03 } },
+    ], sources: [] });
+    await s.ids.sortBy.fire('change'); await settle();
+    assert.equal(s.ids.results.children[0].children[0].textContent, 'High fusion');
+  } finally { await stream.end(); }
+});
+
 test('import after done keeps local records when a late OA snapshot arrives', async () => {
   const s = setup(); await settle(); const stream = controlledStream(s);
   try {
