@@ -432,6 +432,14 @@
       tags.appendChild(tag("span", "需订阅", "tag closed"));
     }
     (r.sources || []).forEach((s) => tags.appendChild(tag("span", s, "tag src")));
+    if (r.members && r.members.length > 1) {
+      const ruleLabels = { exact_key: "同键精确", identifier_union: "共享标识符",
+        title_fuzzy: "标题模糊", review_variant: "综述变体", work_key: "作品级", single: "" };
+      const mg = tag("span", `合并 ${r.members.length} 条`, "tag merge");
+      const detail = (r.members || []).map((m) => `${m.source}#${m.id}${m.doi ? " (" + m.doi + ")" : ""}`).join("\n");
+      mg.setAttribute("title", `${ruleLabels[r.merge_rule] || r.merge_rule || "合并"}${r.merge_similarity != null ? " · 相似度 " + r.merge_similarity : ""}\n${detail}`);
+      tags.appendChild(mg);
+    }
 
     const actions = document.createElement("div");
     actions.className = "actions";

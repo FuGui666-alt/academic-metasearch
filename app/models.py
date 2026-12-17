@@ -107,14 +107,25 @@ class PaperRecord:
 
 @dataclass
 class MergedRecord:
-    """合并后的结果：多源命中同一实体。"""
+    """合并后的结果：多源命中同一实体。
+
+    members 保留每条成员记录的 source/id/DOI/原始 rank/score/年份，
+    同一来源的多条记录（如 DataCite 的不同版本）不会互相覆盖，
+    合并明细可复核；all_ids 保持「每源一个代表 id」的旧语义供前端兼容。
+    """
 
     record: PaperRecord
     sources: list[str] = field(default_factory=list)
     all_ids: dict[str, str] = field(default_factory=dict)
+    members: list[dict] = field(default_factory=list)
+    merge_rule: str = ""
+    merge_similarity: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d = self.record.to_dict()
         d["sources"] = self.sources
         d["all_ids"] = self.all_ids
+        d["members"] = self.members
+        d["merge_rule"] = self.merge_rule
+        d["merge_similarity"] = self.merge_similarity
         return d

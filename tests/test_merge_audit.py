@@ -1,0 +1,95 @@
+"""合并审计：members 成员列表、merge_rule、相似度、确定性排序。"""
+
+from app.merger import merge, rank_results
+from app.models import PaperRecord
+
+
+def _rec(source, id_, title="Deep learning for materials discovery",
+         doi=None, year=2024, authors=("Zhang, Wei",), rank=1, score=0.8):
+    return PaperRecord(source=source, id=id_, title=title, doi=doi, year=year,
+                       authors=list(authors), rank=rank, score=score)
+
+
+def test_single_record_has_member_and_rule():
+    out = merge([_rec("crossref", "10.1/x", doi="10.1/x")])
+    assert len(out) == 1
+    assert out[0].merge_rule == "single"
+    assert len(out[0].members) == 1
+    assert out[0].members[0]["source"] == "crossref"
+    assert out[0].members[0]["rank"] == 1
+
+
+def test_exact_doi_merge_keeps_both_members():
+    out = merge([
+        _rec("crossref", "10.1/x", doi="10.1/x", rank=2),
+        _rec("openalex", "W1", doi="10.1/x", rank=5),
+    ])
+    assert len(out) == 1
+    assert out[0].merge_rule == "exact_key"
+    assert {m["source"] for m in out[0].members} == {"crossref", "openalex"}
+    assert {m["rank"] for m in out[0].members} == {2, 5}
+
+
+def test_same_source_multiple_ids_not_overwritten():
+    # 同一来源（datacite）的两个版本记录：all_ids 只留一个代表，members 必须都保留
+    out = merge([
+        _rec("datacite", "10.5281/zenodo.100", doi="10.5281/zenodo.100", rank=1),
+        _rec("datacite", "10.5281/zenodo.100", doi="10.5281/zenodo.100", rank=3),
+    ])
+    assert len(out) == 1
+    assert len(out[0].members) == 2
+    assert [m["rank"] for m in out[0].members] == [1, 3]
+
+
+def test_fuzzy_merge_records_rule_and_similarity():
+    out = merge([
+        _rec("crossref", "A", title="Machine learning approaches to battery optimization",
+             year=2023, authors=("Li, Na",)),
+        _rec("openalex", "B", title="Machine learning approaches to battery optimisation",
+             year=2023, authors=("Li, Na",)),
+    ])
+    assert len(out) == 1
+    assert out[0].merge_rule == "title_fuzzy"
+    assert out[0].merge_similarity is not None
+    assert 0.9 <= out[0].merge_similarity <= 1.0
+    assert len(out[0].members) == 2
+
+
+def test_fuzzy_merge_keeps_members_of_premerged_item():
+    # 单次 merge 内：crossref+openalex 共享 DOI 先成两成员组，
+    # arxiv 无 DOI、标题带尾缀点，靠模糊层并入，三个成员都不能丢
+    out = merge([
+        _rec("crossref", "10.2/y", doi="10.2/y", title="Neural networks for catalysis design",
+             authors=("Wang, Fang",), year=2022),
+        _rec("openalex", "W1", doi="10.2/y", title="Neural networks for catalysis design",
+             authors=("Wang, Fang",), year=2022),
+        _rec("arxiv", "2201.00001", doi=None, title="Neural networks for catalysis design.",
+             authors=("Wang, Fang",), year=2022),
+    ])
+    assert len(out) == 1
+    assert len(out[0].members) == 3
+    assert {m["source"] for m in out[0].members} == {"crossref", "openalex", "arxiv"}
+
+
+def test_rank_deterministic_tiebreak_and_score_breakdown():
+    recs = [
+        _rec("openalex", "W2", title="Beta study of alloys", doi="10.9/b", score=0.5, rank=2),
+        _rec("openalex", "W1", title="Alpha study of alloys", doi="10.9/a", score=0.5, rank=1),
+    ]
+    out1 = rank_results(merge(recs))
+    out2 = rank_results(merge(list(reversed(recs))))
+    assert [m.record.id for m in out1] == [m.record.id for m in out2]
+    top = out1[0].record
+    assert top.extra["_base_score"] == 0.5
+    assert top.extra["_source_boost"] == 0.0
+    assert top.extra["_final_score"] == 0.5
+    assert top.extra["_best_source_rank"] is not None
+
+
+def test_best_source_rank_uses_members():
+    out = rank_results(merge([
+        _rec("crossref", "10.1/x", doi="10.1/x", rank=7, score=0.4),
+        _rec("openalex", "W1", doi="10.1/x", rank=2, score=0.9),
+    ]))
+    assert out[0].record.extra["_best_source_rank"] == 2
+    assert out[0].record.extra["_source_boost"] == 0.08

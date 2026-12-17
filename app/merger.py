@@ -91,7 +91,15 @@ def merge(records: list[PaperRecord]) -> list[MergedRecord]:
         buckets.setdefault(dedup_key(rec), []).append(rec)
 
     groups = _identifier_union(buckets)
-    merged: list[MergedRecord] = [_combine(group) for group in groups]
+    merged: list[MergedRecord] = []
+    for group in groups:
+        if len(group) == 1:
+            rule = "single"
+        elif len({dedup_key(r) for r in group}) == 1:
+            rule = "exact_key"
+        else:
+            rule = "identifier_union"
+        merged.append(_combine(group, rule=rule))
 
     return _fuzzy_pass(merged)
 
@@ -153,12 +161,27 @@ def _order_key(rec: PaperRecord):
     )
 
 
-def _combine(group: list[PaperRecord]) -> MergedRecord:
+def _member(r: PaperRecord) -> dict:
+    """成员明细：保留每条原始记录的可复核字段（含同源多版本）。"""
+    return {
+        "source": r.source,
+        "id": r.id,
+        "doi": normalize_doi(r.doi),
+        "title": r.title,
+        "year": r.year,
+        "rank": r.rank,
+        "score": r.score,
+    }
+
+
+def _combine(group: list[PaperRecord], rule: str = "exact_key",
+             similarity: float | None = None) -> MergedRecord:
     """把一组已确认同源的记录合成一条。"""
     if len(group) == 1:
         rec = group[0]
         return MergedRecord(
-            record=rec, sources=[rec.source], all_ids={rec.source: rec.id}
+            record=rec, sources=[rec.source], all_ids={rec.source: rec.id},
+            members=[_member(rec)], merge_rule=rule,
         )
 
     group_sorted = sorted(
@@ -188,7 +211,9 @@ def _combine(group: list[PaperRecord]) -> MergedRecord:
     # 展示用的来源顺序按源优先级固定，避免受到达顺序影响
     sources.sort(key=lambda s: (_priority(s), s))
 
-    return MergedRecord(record=primary, sources=sources, all_ids=all_ids)
+    members = [_member(r) for r in group_sorted]
+    return MergedRecord(record=primary, sources=sources, all_ids=all_ids,
+                        members=members, merge_rule=rule, merge_similarity=similarity)
 
 
 def _needs_author_guard(title: str) -> bool:
@@ -233,6 +258,9 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
         anchor_surname = first_author_surname(item.record.authors)
         meta_sources = list(item.sources)
         meta_ids = dict(item.all_ids)
+        merged_items: list[MergedRecord] = []
+        fuzzy_rule: str | None = None
+        fuzzy_sim: float | None = None
 
         while True:
             # 候选池随组内年份跨度扩展：组里有 2018/2019 时，
@@ -267,14 +295,22 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
                     and _surname_key(anchor_surname) != _surname_key(other_surname)
                 ):
                     continue
-                if not _titles_match(titles[i], titles[j]) and not _review_variant_match(
+                review_variant = _review_variant_match(
                     titles[i], titles[j],
                     anchor_surname, other_surname,
                     years[i], years[j],
-                ):
+                )
+                if not _titles_match(titles[i], titles[j]) and not review_variant:
                     continue
+                sim = _title_ratio(titles[i], titles[j])
+                if fuzzy_rule is None:
+                    fuzzy_rule = "review_variant" if review_variant else "title_fuzzy"
+                    fuzzy_sim = sim
+                else:
+                    fuzzy_sim = min(fuzzy_sim, sim)
                 used[j] = True
                 group.append(other.record)
+                merged_items.append(other)
                 group_doi = group_doi or other_doi
                 if years[j] is not None:
                     group_years.append(years[j])
@@ -290,7 +326,12 @@ def _fuzzy_pass(items: list[MergedRecord]) -> list[MergedRecord]:
         if len(group) == 1:
             result.append(item)
         else:
-            combined = _combine(group)
+            combined = _combine(group, rule=fuzzy_rule or "title_fuzzy", similarity=fuzzy_sim)
+            # 成员明细要包含被并入条目自身的全部成员（它们可能早已是多源合并体）
+            member_list: list[dict] = []
+            for it in [item, *merged_items]:
+                member_list.extend(it.members or [_member(it.record)])
+            combined.members = member_list
             # 保留模糊合并阶段累积到的完整来源/ID 集合
             for s in meta_sources:
                 if s not in combined.sources:
@@ -340,6 +381,17 @@ def _titles_match(ta: str, tb: str) -> bool:
     if matcher.quick_ratio() < FUZZY_THRESHOLD:
         return False
     return matcher.ratio() >= FUZZY_THRESHOLD
+
+
+def _title_ratio(ta: str, tb: str) -> float:
+    """标题相似度（0~1），与 _titles_match 同一口径，供合并审计记录。"""
+    if not ta or not tb:
+        return 0.0
+    if ta == tb:
+        return 1.0
+    if _rf_ratio is not None:
+        return round(_rf_ratio(ta, tb) / 100.0, 4)
+    return round(SequenceMatcher(None, ta, tb).ratio(), 4)
 
 
 def _review_variant_match(
@@ -414,13 +466,21 @@ def rank_results(merged: list[MergedRecord], boost_per_extra_source: float = 0.0
     for m in merged:
         base = m.record.score or 0.0
         extra = max(len(m.sources) - 1, 0) * boost_per_extra_source
+        m.record.extra["_base_score"] = round(base, 4)
+        m.record.extra["_source_boost"] = round(extra, 4)
         m.record.extra["_final_score"] = round(min(base + extra, 1.0), 4)
+        ranks = [mem.get("rank") for mem in m.members if isinstance(mem.get("rank"), int)]
+        m.record.extra["_best_source_rank"] = min(ranks) if ranks else None
         m.record.extra["links"] = build_links(m.record.title, m.record.doi)
 
+    # 并列时按归一标题/DOI/id 固定顺序，保证同一批数据多次运行排序一致
     merged.sort(
         key=lambda m: (
             -m.record.extra["_final_score"],
             -(m.record.year or 0),
+            normalize_title(m.record.title),
+            m.record.doi or "",
+            str(m.record.id or ""),
         )
     )
     return merged
